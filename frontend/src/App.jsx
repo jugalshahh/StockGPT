@@ -1,0 +1,556 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  Wallet,
+  TrendingUp,
+  TrendingDown,
+  RefreshCw,
+  Clock,
+  ArrowUpRight,
+  ArrowDownRight,
+  Layers,
+  Activity,
+  ReceiptText
+} from 'lucide-react';
+import InteractiveChartStation from './components/InteractiveChartStation';
+import Watchlist from './components/Watchlist';
+import OrderModal from './components/OrderModal';
+import PositionsPanel from './components/PositionsPanel';
+import StrategyLab from './components/StrategyLab';
+import { API_BASE_URL, WS_BASE_URL } from './config';
+
+export default function App() {
+  const [activeSymbol, setActiveSymbol] = useState('RELIANCE');
+  const [isStrategyLabOpen, setIsStrategyLabOpen] = useState(false);
+  const [timeframe, setTimeframe] = useState('5m');
+  const [candles, setCandles] = useState([]);
+  const [watchlist, setWatchlist] = useState([]);
+  const [ticks, setTicks] = useState({});
+  const [portfolio, setPortfolio] = useState({
+    cash_balance: 1000000.0,
+    invested_value: 0.0,
+    current_value: 0.0,
+    total_portfolio_value: 1000000.0,
+    realized_pnl: 0.0,
+    unrealized_pnl: 0.0,
+    total_pnl: 0.0,
+    total_charges_paid: 0.0,
+    positions: [],
+  });
+  const [orders, setOrders] = useState([]);
+  const [trades, setTrades] = useState([]);
+  const [marketStatus, setMarketStatus] = useState({ is_open: false, ist_time: '' });
+  const [liveIstTime, setLiveIstTime] = useState('');
+
+  // Live ticking IST clock (Asia/Kolkata)
+  useEffect(() => {
+    const updateTime = () => {
+      const now = new Date();
+      const istString = now.toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const dateString = now.toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+      setLiveIstTime(`${istString} IST (${dateString})`);
+    };
+    updateTime();
+    const interval = setInterval(updateTime, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Modal State
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalAction, setModalAction] = useState('BUY');
+  const [modalProductType, setModalProductType] = useState('CNC');
+  const [modalQuantity, setModalQuantity] = useState(10);
+
+  const wsRef = useRef(null);
+
+  // 1. Fetch Initial Data
+  const fetchWatchlist = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/watchlist`);
+      const data = await res.json();
+      setWatchlist(data);
+    } catch (e) {
+      console.error('Failed to fetch watchlist:', e);
+    }
+  };
+
+  const fetchPortfolio = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/portfolio`);
+      const data = await res.json();
+      setPortfolio(data);
+    } catch (e) {
+      console.error('Failed to fetch portfolio:', e);
+    }
+  };
+
+  const fetchOrders = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/orders`);
+      const data = await res.json();
+      setOrders(data);
+    } catch (e) {
+      console.error('Failed to fetch orders:', e);
+    }
+  };
+
+  const fetchTrades = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/trades`);
+      const data = await res.json();
+      setTrades(data);
+    } catch (e) {
+      console.error('Failed to fetch trades:', e);
+    }
+  };
+
+  const fetchMarketStatus = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/market/status`);
+      const data = await res.json();
+      setMarketStatus(data);
+    } catch (e) {
+      console.error('Failed to fetch market status:', e);
+    }
+  };
+
+  const fetchCandles = async (sym, tf) => {
+    try {
+      const periodMap = {
+        '1m': '1d',
+        '5m': '5d',
+        '15m': '5d',
+        '1h': '1mo',
+        '2h': '3mo',
+        '4h': '3mo',
+        '1d': '1y',
+      };
+      const period = periodMap[tf] || '5d';
+      const res = await fetch(`${API_BASE_URL}/api/market/candles/${sym}?interval=${tf}&period=${period}`);
+      const data = await res.json();
+      if (data && data.candles) {
+        setCandles(data.candles);
+      }
+    } catch (e) {
+      console.error('Failed to fetch candles:', e);
+    }
+  };
+
+  useEffect(() => {
+    fetchWatchlist();
+    fetchPortfolio();
+    fetchOrders();
+    fetchTrades();
+    fetchMarketStatus();
+  }, []);
+
+  useEffect(() => {
+    fetchCandles(activeSymbol, timeframe);
+  }, [activeSymbol, timeframe]);
+
+  // 2. WebSocket Real-Time Stream
+  useEffect(() => {
+    let ws;
+    const connectWs = () => {
+      ws = new WebSocket(`${WS_BASE_URL}/ws/market-data`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        // Subscribe to current watchlist symbols, active symbol, and all open positions
+        const syms = watchlist.map((w) => w.symbol);
+        if (!syms.includes(activeSymbol)) syms.push(activeSymbol);
+        if (portfolio.positions && portfolio.positions.length) {
+          portfolio.positions.forEach((pos) => {
+            if (!syms.includes(pos.symbol)) syms.push(pos.symbol);
+          });
+        }
+        ws.send(JSON.stringify({ action: 'SUBSCRIBE', symbols: syms }));
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.type === 'TICK' && payload.data) {
+            const tick = payload.data;
+            setTicks((prev) => ({
+              ...prev,
+              [tick.symbol]: tick,
+            }));
+          } else if (payload.type === 'ORDERS_TRIGGERED') {
+            // A bracket Stoploss or Target price was hit in the market and auto-executed!
+            fetchPortfolio();
+            fetchOrders();
+            fetchTrades();
+          }
+        } catch (err) {
+          console.error('WebSocket parse error:', err);
+        }
+      };
+
+      ws.onclose = () => {
+        setTimeout(connectWs, 3000); // Reconnect loop
+      };
+    };
+
+    connectWs();
+
+    return () => {
+      if (ws) ws.close();
+    };
+  }, [watchlist, activeSymbol, portfolio.positions]);
+
+  // Active Symbol quote & tick
+  const activeTick = ticks[activeSymbol] || watchlist.find((w) => w.symbol === activeSymbol) || {
+    ltp: 1000.0,
+    change: 0.0,
+    change_percent: 0.0,
+    high: 1000.0,
+    low: 1000.0,
+    open: 1000.0,
+  };
+
+  // Dynamic Real-Time Position & Portfolio MTM Computation
+  // Recalculates dynamically every time a candle/tick moves for any holding!
+  const livePositions = useMemo(() => {
+    return (portfolio.positions || []).map((pos) => {
+      const liveTick = ticks[pos.symbol];
+      const liveLtp = liveTick ? liveTick.ltp : pos.ltp;
+      const currentValue = liveLtp * pos.quantity;
+      const unrealizedPnl = currentValue - pos.invested_value;
+      const pnlPercentage = pos.invested_value > 0
+        ? parseFloat(((unrealizedPnl / pos.invested_value) * 100).toFixed(2))
+        : 0.0;
+
+      return {
+        ...pos,
+        ltp: liveLtp,
+        current_value: currentValue,
+        unrealized_pnl: unrealizedPnl,
+        pnl_percentage: pnlPercentage,
+      };
+    });
+  }, [portfolio.positions, ticks]);
+
+  const livePortfolio = useMemo(() => {
+    let totalInvested = 0;
+    let totalCurrent = 0;
+    let totalUnrealized = 0;
+
+    livePositions.forEach((pos) => {
+      totalInvested += pos.invested_value;
+      totalCurrent += pos.current_value;
+      totalUnrealized += pos.unrealized_pnl;
+    });
+
+    const totalPortfolioValue = portfolio.cash_balance + totalCurrent;
+    const totalPnl = (portfolio.realized_pnl || 0) + totalUnrealized;
+
+    return {
+      ...portfolio,
+      invested_value: totalInvested,
+      current_value: totalCurrent,
+      unrealized_pnl: totalUnrealized,
+      total_portfolio_value: totalPortfolioValue,
+      total_pnl: totalPnl,
+      positions: livePositions,
+    };
+  }, [portfolio, livePositions]);
+
+  const handleAddSymbol = async (sym) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/watchlist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: sym, name: sym }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.detail || `Failed to add ${sym}`);
+        return;
+      }
+      fetchWatchlist();
+    } catch (e) {
+      console.error(e);
+      alert('Network error adding symbol: ' + e.message);
+    }
+  };
+
+  const handleRemoveSymbol = async (id) => {
+    try {
+      await fetch(`${API_BASE_URL}/api/watchlist/${id}`, { method: 'DELETE' });
+      fetchWatchlist();
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleOrderPlaced = () => {
+    fetchPortfolio();
+    fetchOrders();
+    fetchTrades();
+  };
+
+  const handleResetPortfolio = async () => {
+    if (window.confirm('Reset virtual portfolio back to initial ₹10,00,000 cash balance?')) {
+      await fetch(`${API_BASE_URL}/api/portfolio/reset`, { method: 'POST' });
+      fetchPortfolio();
+      fetchOrders();
+      fetchTrades();
+    }
+  };
+
+  const isProfit = livePortfolio.total_pnl >= 0;
+
+  return (
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-dark-900 select-none">
+      {/* Top Navigation Bar */}
+      <header className="h-14 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-black text-white text-base shadow-lg shadow-blue-900/50">
+              S
+            </div>
+            <div>
+              <span className="font-bold text-sm tracking-tight text-white">STOCKGPT</span>
+              <span className="text-[10px] text-blue-400 font-mono ml-1.5 uppercase font-semibold">NSE Paper Trading</span>
+            </div>
+          </div>
+
+          <div className="h-5 w-px bg-slate-800" />
+
+          {/* Market Status & Live IST Time Indicator */}
+          <div className="flex items-center gap-2">
+            <span
+              className={`w-2 h-2 rounded-full animate-pulse ${
+                marketStatus.is_open ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+            />
+            <span className="text-xs font-mono font-medium text-slate-300">
+              {marketStatus.is_open ? 'NSE OPEN' : 'SIMULATOR ACTIVE'}
+            </span>
+            <div className="flex items-center gap-1.5 bg-dark-900 border border-slate-700/80 px-2 py-0.5 rounded text-[11px] font-mono text-cyan-300">
+              <Clock size={12} className="text-cyan-400" />
+              <span>{liveIstTime || marketStatus.ist_time || 'IST'}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Portfolio Stats Widgets */}
+        <div className="flex items-center gap-5">
+          <div className="text-right">
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Cash Balance</div>
+            <div className="font-mono text-xs font-bold text-white">
+              ₹{livePortfolio.cash_balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
+          </div>
+
+          <div className="text-right hidden sm:block">
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Invested</div>
+            <div className="font-mono text-xs font-semibold text-slate-300">
+              ₹{livePortfolio.invested_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
+          </div>
+
+          <div className="text-right">
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Portfolio (MTM)</div>
+            <div className="font-mono text-xs font-bold text-white">
+              ₹{livePortfolio.total_portfolio_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
+          </div>
+
+          <div className="text-right">
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Total PnL</div>
+            <div className={`font-mono text-xs font-bold flex items-center justify-end gap-0.5 ${
+              isProfit ? 'text-trade-green' : 'text-trade-red'
+            }`}>
+              {isProfit ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+              {isProfit ? '+' : ''}₹{livePortfolio.total_pnl.toFixed(2)}
+            </div>
+          </div>
+
+          <div className="text-right hidden md:block">
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Taxes Paid</div>
+            <div className="font-mono text-xs font-semibold text-rose-300">
+              ₹{livePortfolio.total_charges_paid.toFixed(2)}
+            </div>
+          </div>
+
+          <button
+            onClick={() => setIsStrategyLabOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shadow-md shadow-blue-900/40 transition-all"
+            title="Open Strategy Backtesting Lab"
+          >
+            <Activity size={14} />
+            <span>Strategy Lab</span>
+          </button>
+
+          <button
+            onClick={handleResetPortfolio}
+            title="Reset Portfolio to ₹10,00,000"
+            className="p-1.5 text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-lg transition-colors"
+          >
+            <RefreshCw size={14} />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* Left Watchlist Sidebar */}
+        <Watchlist
+          watchlist={watchlist}
+          activeSymbol={activeSymbol}
+          onSelectSymbol={setActiveSymbol}
+          onAddSymbol={handleAddSymbol}
+          onRemoveSymbol={handleRemoveSymbol}
+          ticks={ticks}
+        />
+
+        {/* Center / Right Trading Station */}
+        <div className="flex-1 flex flex-col overflow-hidden">
+          {/* Active Stock Details & Controls Header */}
+          <div className="h-12 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-4">
+              <div>
+                <span className="font-bold text-base text-white">{activeSymbol}</span>
+                <span className="text-[10px] text-slate-500 font-mono ml-2">NSE EQ</span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-bold text-lg text-white">
+                  ₹{activeTick.ltp?.toFixed(2)}
+                </span>
+                <span className={`text-xs font-mono font-semibold flex items-center ${
+                  activeTick.change >= 0 ? 'text-trade-green' : 'text-trade-red'
+                }`}>
+                  {activeTick.change >= 0 ? '+' : ''}{activeTick.change?.toFixed(2)} ({activeTick.change >= 0 ? '+' : ''}{activeTick.change_percent?.toFixed(2)}%)
+                </span>
+              </div>
+
+              {/* Day High / Low / Open */}
+              <div className="hidden xl:flex items-center gap-4 text-xs font-mono text-slate-400 ml-4 border-l border-slate-800 pl-4">
+                <span>O: <strong className="text-slate-200">₹{activeTick.open?.toFixed(2)}</strong></span>
+                <span>H: <strong className="text-slate-200">₹{activeTick.high?.toFixed(2)}</strong></span>
+                <span>L: <strong className="text-slate-200">₹{activeTick.low?.toFixed(2)}</strong></span>
+              </div>
+            </div>
+
+            {/* Timeframe Switcher & Buy/Sell Action Buttons */}
+            <div className="flex items-center gap-3">
+              {/* Timeframe Buttons */}
+              <div className="flex bg-dark-900 p-0.5 rounded-lg border border-slate-700">
+                {['1m', '5m', '15m', '1h', '2h', '4h', '1d'].map((tf) => (
+                  <button
+                    key={tf}
+                    onClick={() => setTimeframe(tf)}
+                    className={`px-2.5 py-1 text-xs font-mono rounded font-medium transition-colors ${
+                      timeframe === tf ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {tf.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+
+              {/* Quick Trade Triggers */}
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    setModalAction('BUY');
+                    setModalProductType('CNC');
+                    setModalQuantity(10);
+                    setIsModalOpen(true);
+                  }}
+                  className="bg-trade-green hover:bg-emerald-600 text-white font-bold text-xs px-4 py-1.5 rounded-lg shadow-md shadow-emerald-950/40 flex items-center gap-1 transition-all"
+                >
+                  <ArrowUpRight size={14} /> BUY
+                </button>
+                <button
+                  onClick={() => {
+                    setModalAction('SELL');
+                    // Check if user has an open position in activeSymbol to default to its product and quantity
+                    const existingPos = (portfolio.positions || []).find((p) => p.symbol === activeSymbol);
+                    if (existingPos) {
+                      setModalProductType(existingPos.product_type);
+                      setModalQuantity(existingPos.quantity);
+                    } else {
+                      setModalProductType('CNC');
+                      setModalQuantity(10);
+                    }
+                    setIsModalOpen(true);
+                  }}
+                  className="bg-trade-red hover:bg-rose-600 text-white font-bold text-xs px-4 py-1.5 rounded-lg shadow-md shadow-rose-950/40 flex items-center gap-1 transition-all"
+                >
+                  <ArrowDownRight size={14} /> SELL
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Interactive Chart Station with Drawing Tools & Indicators */}
+          <div className="flex-1 w-full bg-dark-800 relative min-h-[380px] overflow-hidden">
+            <InteractiveChartStation
+              symbol={activeSymbol}
+              candles={candles}
+              currentTick={activeTick}
+              timeframe={timeframe}
+              onTimeframeChange={setTimeframe}
+            />
+          </div>
+
+          {/* Bottom Positions & Orders Panel */}
+          <div className="h-64 shrink-0">
+            <PositionsPanel
+              positions={livePositions}
+              orders={orders}
+              trades={trades}
+              onOrderCancelled={() => {
+                fetchOrders();
+                fetchPortfolio();
+              }}
+              onExitPosition={(pos) => {
+                setActiveSymbol(pos.symbol);
+                setModalAction('SELL');
+                setModalProductType(pos.product_type);
+                setModalQuantity(pos.quantity);
+                setIsModalOpen(true);
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Order Execution Modal */}
+      <OrderModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        symbol={activeSymbol}
+        currentPrice={activeTick.ltp || 1000}
+        cashBalance={portfolio.cash_balance}
+        defaultAction={modalAction}
+        initialProductType={modalProductType}
+        initialQuantity={modalQuantity}
+        userPositions={portfolio.positions || []}
+        onOrderPlaced={handleOrderPlaced}
+      />
+
+      {/* Strategy Backtesting Lab Modal */}
+      {isStrategyLabOpen && (
+        <StrategyLab
+          activeSymbol={activeSymbol}
+          onClose={() => setIsStrategyLabOpen(false)}
+        />
+      )}
+    </div>
+  );
+}

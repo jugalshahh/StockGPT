@@ -1,0 +1,524 @@
+import React, { useState } from 'react';
+import {
+  Briefcase,
+  Clock,
+  FileText,
+  ArrowUpRight,
+  ArrowDownRight,
+  Receipt,
+  X,
+  ExternalLink,
+  CheckCircle2,
+  Calendar,
+  DollarSign,
+  TrendingUp,
+  TrendingDown
+} from 'lucide-react';
+import { API_BASE_URL } from '../config';
+
+export default function PositionsPanel({
+  positions = [],
+  orders = [],
+  trades = [],
+  onExitPosition,
+  onOrderCancelled
+}) {
+  const [activeTab, setActiveTab] = useState('positions'); // 'positions', 'orders', 'trades'
+  const [selectedTradeReport, setSelectedTradeReport] = useState(null);
+  const [cancellingId, setCancellingId] = useState(null);
+
+  const handleCancelOrder = async (orderId) => {
+    try {
+      setCancellingId(orderId);
+      const res = await fetch(`${API_BASE_URL}/api/orders/${orderId}/cancel`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.detail || 'Failed to cancel order');
+        return;
+      }
+      if (onOrderCancelled) onOrderCancelled();
+    } catch (e) {
+      alert('Error cancelling order: ' + e.message);
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  // Helper to open trade report modal
+  const openTradeReport = (trade) => {
+    // Match with corresponding order if exists
+    const matchingOrder = orders.find((o) => o.id === trade.order_id);
+    
+    // Find corresponding position for this symbol and product type
+    const matchingPosition = positions.find(
+      (p) => p.symbol === trade.symbol && p.product_type === trade.product_type
+    );
+
+    // If it's a SELL trade, search for prior BUY trade to get average/buy price
+    let buyPrice = null;
+    let sellPrice = null;
+
+    if (trade.order_type === 'SELL') {
+      sellPrice = trade.price;
+      // Look for latest BUY trade on this symbol
+      const priorBuy = trades.find(
+        (t) => t.symbol === trade.symbol && t.order_type === 'BUY' && new Date(t.timestamp) <= new Date(trade.timestamp)
+      );
+      buyPrice = priorBuy ? priorBuy.price : (matchingPosition ? matchingPosition.avg_price : null);
+    } else {
+      buyPrice = trade.price;
+      // For a BUY trade, live LTP or position current price is the reference sell/market price
+      sellPrice = matchingPosition ? matchingPosition.ltp : null;
+    }
+
+    setSelectedTradeReport({
+      trade,
+      order: matchingOrder,
+      position: matchingPosition,
+      buyPrice,
+      sellPrice,
+      unrealizedPnl: matchingPosition ? matchingPosition.unrealized_pnl : null,
+      realizedPnl: trade.realized_pnl,
+    });
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-dark-800 border-t border-slate-800 relative">
+      {/* Tab Navigation */}
+      <div className="flex items-center justify-between px-4 border-b border-slate-800 bg-dark-900/60">
+        <div className="flex gap-1">
+          <button
+            onClick={() => setActiveTab('positions')}
+            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+              activeTab === 'positions'
+                ? 'border-blue-500 text-blue-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Briefcase size={14} />
+            Positions ({positions.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('orders')}
+            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+              activeTab === 'orders'
+                ? 'border-blue-500 text-blue-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Clock size={14} />
+            Orders ({orders.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('trades')}
+            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+              activeTab === 'trades'
+                ? 'border-blue-500 text-blue-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <FileText size={14} />
+            Trade Book & Tax Ledger ({trades.length})
+          </button>
+        </div>
+
+        <div className="text-[11px] font-mono text-slate-500 hidden sm:flex items-center gap-2">
+          <span>Click any trade to view complete audit report</span>
+        </div>
+      </div>
+
+      {/* Tab Content Table */}
+      <div className="flex-1 overflow-auto p-2">
+        {activeTab === 'positions' && (
+          <div className="overflow-x-auto">
+            {positions.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 text-xs">
+                No open positions. Place a BUY order on any stock to open a position.
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="text-[11px] uppercase tracking-wider text-slate-400 bg-dark-900/40">
+                  <tr>
+                    <th className="py-2 px-3">Instrument</th>
+                    <th className="py-2 px-3">Product</th>
+                    <th className="py-2 px-3 text-right">Qty</th>
+                    <th className="py-2 px-3 text-right">Avg Buy Price</th>
+                    <th className="py-2 px-3 text-right">Live LTP</th>
+                    <th className="py-2 px-3 text-right">Invested</th>
+                    <th className="py-2 px-3 text-right">Current Value</th>
+                    <th className="py-2 px-3 text-right">Unrealized PnL</th>
+                    <th className="py-2 px-3 text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 font-mono">
+                  {positions.map((pos) => {
+                    const isProfit = pos.unrealized_pnl >= 0;
+                    return (
+                      <tr key={pos.id} className="hover:bg-slate-800/30">
+                        <td className="py-2.5 px-3 font-sans font-bold text-white">{pos.symbol}</td>
+                        <td className="py-2.5 px-3 font-sans text-slate-400">{pos.product_type}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-200">{pos.quantity}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-300">₹{pos.avg_price.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-right text-white font-semibold">₹{pos.ltp.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-300">₹{pos.invested_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-200">₹{pos.current_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                        <td className={`py-2.5 px-3 text-right font-bold ${isProfit ? 'text-trade-green' : 'text-trade-red'}`}>
+                          {isProfit ? '+' : ''}₹{pos.unrealized_pnl.toFixed(2)} ({isProfit ? '+' : ''}{pos.pnl_percentage}%)
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-sans">
+                          <button
+                            onClick={() => onExitPosition(pos)}
+                            className="bg-rose-950/70 border border-rose-800/80 text-rose-300 hover:bg-rose-800 hover:text-white px-2 py-0.5 rounded text-[11px] font-semibold transition-colors"
+                          >
+                            Exit / Sell
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'orders' && (
+          <div className="overflow-x-auto">
+            {orders.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 text-xs">No orders placed yet.</div>
+            ) : (
+              <table className="w-full text-left text-xs font-mono">
+                <thead className="text-[11px] font-sans uppercase tracking-wider text-slate-400 bg-dark-900/40">
+                  <tr>
+                    <th className="py-2 px-3">Time</th>
+                    <th className="py-2 px-3">Type</th>
+                    <th className="py-2 px-3">Instrument</th>
+                    <th className="py-2 px-3">Category</th>
+                    <th className="py-2 px-3 text-right">Quantity</th>
+                    <th className="py-2 px-3 text-right">Price</th>
+                    <th className="py-2 px-3 text-right">Trigger/Target</th>
+                    <th className="py-2 px-3 text-right">Charges</th>
+                    <th className="py-2 px-3 text-center">Status</th>
+                    <th className="py-2 px-3 text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {orders.map((o) => (
+                    <tr key={o.id} className="hover:bg-slate-800/30">
+                      <td className="py-2 px-3 text-slate-400">
+                        {new Date(o.timestamp).toLocaleTimeString('en-IN')}
+                      </td>
+                      <td className="py-2 px-3 font-bold font-sans">
+                        <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] ${
+                          o.order_type === 'BUY' ? 'bg-emerald-950 text-emerald-400' : 'bg-rose-950 text-rose-400'
+                        }`}>
+                          {o.order_type === 'BUY' ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
+                          {o.order_type}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-white font-sans font-semibold">{o.symbol}</td>
+                      <td className="py-2 px-3 font-sans text-slate-400 text-[11px]">
+                        <span className="bg-slate-800 px-1.5 py-0.5 rounded font-mono">
+                          {o.category || 'MARKET'}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-right text-slate-200">{o.quantity}</td>
+                      <td className="py-2 px-3 text-right text-slate-200">₹{o.executed_price?.toFixed(2) || o.price?.toFixed(2) || 'MKT'}</td>
+                      <td className="py-2 px-3 text-right text-slate-300 font-mono text-[11px]">
+                        {o.trigger_price ? (
+                          <span className="text-rose-400">SL: ₹{o.trigger_price.toFixed(2)}</span>
+                        ) : o.target_price ? (
+                          <span className="text-emerald-400">TGT: ₹{o.target_price.toFixed(2)}</span>
+                        ) : (
+                          '-'
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-right text-slate-400">₹{o.charges?.toFixed(2)}</td>
+                      <td className="py-2 px-3 text-center font-sans">
+                        <span className={`text-[10px] px-2 py-0.5 rounded ${
+                          o.status === 'COMPLETE'
+                            ? 'bg-emerald-950 text-emerald-300'
+                            : o.status === 'PENDING'
+                            ? 'bg-amber-950 text-amber-300'
+                            : 'bg-slate-800 text-slate-300'
+                        }`}>
+                          {o.status}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-center font-sans">
+                        {o.status === 'PENDING' ? (
+                          <button
+                            onClick={() => handleCancelOrder(o.id)}
+                            disabled={cancellingId === o.id}
+                            className="bg-rose-950/80 border border-rose-800 text-rose-300 hover:bg-rose-900 px-2 py-0.5 rounded text-[10px] font-semibold transition-colors"
+                          >
+                            {cancellingId === o.id ? 'Cancelling...' : 'Cancel'}
+                          </button>
+                        ) : (
+                          <span className="text-slate-600 text-[11px]">-</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'trades' && (
+          <div className="overflow-x-auto">
+            {trades.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 text-xs">No executed trades logged yet.</div>
+            ) : (
+              <table className="w-full text-left text-xs font-mono">
+                <thead className="text-[11px] font-sans uppercase tracking-wider text-slate-400 bg-dark-900/40">
+                  <tr>
+                    <th className="py-2 px-3">Trade Time</th>
+                    <th className="py-2 px-3">Stock</th>
+                    <th className="py-2 px-3">Action</th>
+                    <th className="py-2 px-3 text-right">Qty</th>
+                    <th className="py-2 px-3 text-right">Exec Price</th>
+                    <th className="py-2 px-3 text-right">Turnover</th>
+                    <th className="py-2 px-3 text-right">Realized PnL</th>
+                    <th className="py-2 px-3 text-right">Charges</th>
+                    <th className="py-2 px-3 text-center">Report</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {trades.map((t) => {
+                    const isPnlPositive = (t.realized_pnl || 0) >= 0;
+                    return (
+                      <tr key={t.id} className="hover:bg-slate-800/30 cursor-pointer" onClick={() => openTradeReport(t)}>
+                        <td className="py-2 px-3 text-slate-400">{new Date(t.timestamp).toLocaleTimeString('en-IN')}</td>
+                        <td className="py-2 px-3 font-sans font-bold text-white">{t.symbol}</td>
+                        <td className={`py-2 px-3 font-sans font-semibold ${t.order_type === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {t.order_type}
+                        </td>
+                        <td className="py-2 px-3 text-right text-slate-200">{t.quantity}</td>
+                        <td className="py-2 px-3 text-right text-slate-200 font-semibold">₹{t.price.toFixed(2)}</td>
+                        <td className="py-2 px-3 text-right text-slate-300">₹{t.turnover.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                        <td className={`py-2 px-3 text-right font-bold ${
+                          t.order_type === 'BUY'
+                            ? 'text-slate-500'
+                            : isPnlPositive
+                            ? 'text-trade-green'
+                            : 'text-trade-red'
+                        }`}>
+                          {t.order_type === 'BUY'
+                            ? '—'
+                            : `${isPnlPositive ? '+' : ''}₹${(t.realized_pnl || 0).toFixed(2)}`}
+                        </td>
+                        <td className="py-2 px-3 text-right text-rose-300 font-semibold">₹{t.total_charges.toFixed(2)}</td>
+                        <td className="py-2 px-3 text-center">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openTradeReport(t);
+                            }}
+                            className="bg-blue-950/60 border border-blue-700/60 text-blue-400 hover:bg-blue-600 hover:text-white px-2 py-0.5 rounded text-[10px] font-sans font-semibold transition-colors flex items-center gap-1 mx-auto"
+                          >
+                            <Receipt size={11} /> View
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Comprehensive Trade Report & Contract Note Modal */}
+      {selectedTradeReport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="bg-dark-800 border border-slate-700 rounded-xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            {/* Modal Header */}
+            <div className="bg-dark-900 px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Receipt className="text-blue-400" size={18} />
+                <h3 className="font-bold text-white text-sm">NSE Trade Execution Audit Report</h3>
+              </div>
+              <button
+                onClick={() => setSelectedTradeReport(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 overflow-y-auto space-y-4 text-xs font-mono">
+              {/* Trade Summary Banner */}
+              <div className="bg-dark-900/80 border border-slate-700/80 rounded-lg p-3.5 flex items-center justify-between">
+                <div>
+                  <span className="text-base font-bold text-white font-sans">
+                    {selectedTradeReport.trade.symbol}
+                  </span>
+                  <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-slate-800 text-slate-300">
+                    {selectedTradeReport.trade.product_type}
+                  </span>
+                  <div className="text-[11px] text-slate-400 mt-1">
+                    {new Date(selectedTradeReport.trade.timestamp).toLocaleString('en-IN', {
+                      dateStyle: 'medium',
+                      timeStyle: 'medium',
+                    })}
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <span
+                    className={`inline-block px-2.5 py-1 rounded text-xs font-bold font-sans ${
+                      selectedTradeReport.trade.order_type === 'BUY'
+                        ? 'bg-emerald-950/80 border border-emerald-700/80 text-emerald-300'
+                        : 'bg-rose-950/80 border border-rose-700/80 text-rose-300'
+                    }`}
+                  >
+                    {selectedTradeReport.trade.order_type} ORDER EXECUTED
+                  </span>
+                  <div className="text-xs font-bold text-white mt-1">
+                    Qty: {selectedTradeReport.trade.quantity} @ ₹{selectedTradeReport.trade.price.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Execution Financials (Buy Price, Sell Price, Realized & Unrealized PnL) */}
+              <div className="bg-dark-900/50 border border-slate-800 rounded-lg p-3 space-y-2">
+                <div className="text-[11px] uppercase tracking-wider text-slate-400 font-sans font-semibold pb-1 border-b border-slate-800 flex justify-between">
+                  <span>Execution Financials & PnL</span>
+                  <span className="text-[10px] text-blue-400 font-normal">Zerodha Charges Model</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 py-1 bg-dark-900/60 p-2 rounded border border-slate-800/80">
+                  <div>
+                    <span className="text-[10px] text-slate-400 block uppercase">Buy Price</span>
+                    <span className="text-sm font-bold text-white">
+                      {selectedTradeReport.buyPrice ? `₹${Number(selectedTradeReport.buyPrice).toFixed(2)}` : '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 block uppercase">
+                      {selectedTradeReport.trade.order_type === 'SELL' ? 'Sell Price (Executed)' : 'Market / Exit Price'}
+                    </span>
+                    <span className="text-sm font-bold text-white">
+                      {selectedTradeReport.sellPrice ? `₹${Number(selectedTradeReport.sellPrice).toFixed(2)}` : '—'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex justify-between text-slate-300 pt-1">
+                  <span>Gross Trade Turnover:</span>
+                  <span className="text-white font-bold">
+                    ₹{selectedTradeReport.trade.turnover.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+
+                {/* Realized PnL */}
+                <div className="flex justify-between py-1 border-t border-slate-800/60">
+                  <span className="font-semibold text-slate-300">Realized PnL:</span>
+                  <span
+                    className={`font-bold text-sm ${
+                      selectedTradeReport.trade.order_type === 'BUY'
+                        ? 'text-slate-400'
+                        : (selectedTradeReport.trade.realized_pnl || 0) >= 0
+                        ? 'text-trade-green'
+                        : 'text-trade-red'
+                    }`}
+                  >
+                    {selectedTradeReport.trade.order_type === 'BUY'
+                      ? '₹0.00 (Position Opened)'
+                      : `${(selectedTradeReport.trade.realized_pnl || 0) >= 0 ? '+' : ''}₹${(selectedTradeReport.trade.realized_pnl || 0).toFixed(2)}`}
+                  </span>
+                </div>
+
+                {/* Unrealized PnL (for open position / ongoing trade) */}
+                <div className="flex justify-between py-1 border-t border-slate-800/60">
+                  <span className="font-semibold text-slate-300">Position Unrealized PnL:</span>
+                  <span
+                    className={`font-bold text-sm ${
+                      selectedTradeReport.unrealizedPnl !== null
+                        ? selectedTradeReport.unrealizedPnl >= 0
+                          ? 'text-trade-green'
+                          : 'text-trade-red'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {selectedTradeReport.unrealizedPnl !== null
+                      ? `${selectedTradeReport.unrealizedPnl >= 0 ? '+' : ''}₹${Number(selectedTradeReport.unrealizedPnl).toFixed(2)}`
+                      : '0.00 (Square-off Completed)'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Statutory Indian Regulatory Charges (SEBI, STT, Stamp Duty, GST) */}
+              <div className="bg-dark-900/50 border border-slate-800 rounded-lg p-3 space-y-1.5">
+                <div className="text-[11px] uppercase tracking-wider text-slate-400 font-sans font-semibold pb-1 border-b border-slate-800 flex justify-between">
+                  <span>Regulatory Taxes & Charges</span>
+                  <span className="text-rose-300 font-bold">
+                    Total: ₹{selectedTradeReport.trade.total_charges.toFixed(2)}
+                  </span>
+                </div>
+
+                <div className="flex justify-between text-slate-400 text-[11px]">
+                  <span>Securities Transaction Tax (STT):</span>
+                  <span className="text-slate-200">₹{selectedTradeReport.trade.stt.toFixed(2)}</span>
+                </div>
+
+                <div className="flex justify-between text-slate-400 text-[11px]">
+                  <span>Brokerage:</span>
+                  <span className="text-slate-200">₹{selectedTradeReport.trade.brokerage.toFixed(2)}</span>
+                </div>
+
+                <div className="flex justify-between text-slate-400 text-[11px]">
+                  <span>Exchange Transaction Charges:</span>
+                  <span className="text-slate-200">₹{selectedTradeReport.trade.exchange_charges.toFixed(2)}</span>
+                </div>
+
+                <div className="flex justify-between text-slate-400 text-[11px]">
+                  <span>SEBI Turnover Fees:</span>
+                  <span className="text-slate-200">₹{selectedTradeReport.trade.sebi_charges.toFixed(2)}</span>
+                </div>
+
+                <div className="flex justify-between text-slate-400 text-[11px]">
+                  <span>Stamp Duty:</span>
+                  <span className="text-slate-200">₹{selectedTradeReport.trade.stamp_duty.toFixed(2)}</span>
+                </div>
+
+                <div className="flex justify-between text-slate-400 text-[11px] pb-1 border-b border-slate-800">
+                  <span>GST (18% on Brokerage & Txn):</span>
+                  <span className="text-slate-200">₹{selectedTradeReport.trade.gst.toFixed(2)}</span>
+                </div>
+
+                <div className="flex justify-between text-xs pt-1 font-bold text-white">
+                  <span>Net Cash Flow Impact:</span>
+                  <span className={selectedTradeReport.trade.order_type === 'BUY' ? 'text-rose-400' : 'text-emerald-400'}>
+                    {selectedTradeReport.trade.order_type === 'BUY' ? '-' : '+'}
+                    ₹{(
+                      selectedTradeReport.trade.order_type === 'BUY'
+                        ? selectedTradeReport.trade.turnover + selectedTradeReport.trade.total_charges
+                        : selectedTradeReport.trade.turnover - selectedTradeReport.trade.total_charges
+                    ).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="bg-dark-900 px-5 py-3 border-t border-slate-800 flex justify-end">
+              <button
+                onClick={() => setSelectedTradeReport(null)}
+                className="bg-slate-800 hover:bg-slate-700 text-white font-sans text-xs px-4 py-1.5 rounded-lg transition-colors"
+              >
+                Close Report
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,306 @@
+import asyncio
+import time
+import random
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Any
+import yfinance as yf
+
+# Fallback reference prices for top Indian NSE equities if network is constrained
+NSE_DEFAULT_BASE_PRICES = {
+    "RELIANCE": 1210.0,
+    "TCS": 2465.0,
+    "HDFCBANK": 1680.0,
+    "INFY": 1820.0,
+    "ICICIBANK": 1260.0,
+    "TATAMOTORS": 940.0,
+    "SBIN": 790.0,
+    "BHARTIARTL": 1650.0,
+    "ITC": 490.0,
+    "KOTAKBANK": 1810.0,
+    "LT": 3650.0
+}
+
+class MarketDataProvider:
+    def __init__(self):
+        self._cache: Dict[str, Dict[str, Any]] = {}
+        self._last_fetch_time: Dict[str, float] = {}
+        self._cache_ttl = 5.0  # 5-second cache for REST queries to prevent rate-limits
+        self._simulated_ticks: Dict[str, float] = {}
+
+    def _normalize_symbol(self, symbol: str) -> str:
+        return symbol.upper().replace(".NS", "").strip()
+
+    def is_valid_nse_symbol(self, symbol: str) -> bool:
+        """
+        Validates if symbol is registered on the National Stock Exchange of India (NSE).
+        Checks built-in NSE list first, then queries yfinance for {symbol}.NS.
+        Rejects non-NSE symbols (e.g. NYSE/NASDAQ symbols like AAPL, TSLA, MSFT).
+        """
+        clean_sym = self._normalize_symbol(symbol)
+        if clean_sym in NSE_DEFAULT_BASE_PRICES:
+            return True
+        try:
+            ticker = yf.Ticker(f"{clean_sym}.NS")
+            hist = ticker.history(period="1d", timeout=3)
+            return not hist.empty
+        except Exception:
+            return False
+
+    def is_market_open(self) -> bool:
+        """
+        NSE trading hours: 09:15 to 15:30 IST, Monday (0) to Friday (4).
+        """
+        # UTC+5:30
+        now_utc = datetime.now(timezone.utc)
+        ist_timestamp = now_utc.timestamp() + (5 * 3600 + 30 * 60)
+        ist_dt = datetime.fromtimestamp(ist_timestamp, tz=timezone.utc)
+        
+        weekday = ist_dt.weekday()
+        if weekday >= 5:  # Saturday or Sunday
+            return False
+            
+        minutes_since_midnight = ist_dt.hour * 60 + ist_dt.minute
+        market_open = 9 * 60 + 15   # 09:15
+        market_close = 15 * 60 + 30 # 15:30
+        return market_open <= minutes_since_midnight <= market_close
+
+    def get_live_quote(self, symbol: str, allow_simulation: bool = True) -> Dict[str, Any]:
+        """
+        Fetches live quote for an NSE stock.
+        Returns: { symbol, ltp, open, high, low, close, change, change_percent, volume, timestamp, is_simulated }
+        """
+        clean_sym = self._normalize_symbol(symbol)
+        now = time.time()
+
+        # Check cache
+        if clean_sym in self._cache and (now - self._last_fetch_time.get(clean_sym, 0) < self._cache_ttl):
+            cached = self._cache[clean_sym]
+            # If off-market and simulation requested, drift the price slightly for testing
+            if allow_simulation and not self.is_market_open():
+                return self._apply_micro_tick(clean_sym, cached)
+            return cached
+
+        # Fetch from Yahoo Finance
+        try:
+            ticker = yf.Ticker(f"{clean_sym}.NS")
+            fast_info = getattr(ticker, "fast_info", None)
+            
+            ltp = None
+            prev_close = None
+            open_price = None
+            day_high = None
+            day_low = None
+            volume = 0
+
+            if fast_info:
+                ltp = getattr(fast_info, "last_price", None)
+                prev_close = getattr(fast_info, "previous_close", None)
+                open_price = getattr(fast_info, "open", None)
+                day_high = getattr(fast_info, "day_high", None)
+                day_low = getattr(fast_info, "day_low", None)
+                volume = getattr(fast_info, "last_volume", 0)
+
+            # Fallback to history if fast_info incomplete
+            if ltp is None or prev_close is None:
+                hist = ticker.history(period="2d", timeout=2)
+                if not hist.empty:
+                    last_row = hist.iloc[-1]
+                    ltp = float(last_row["Close"])
+                    open_price = float(last_row["Open"])
+                    day_high = float(last_row["High"])
+                    day_low = float(last_row["Low"])
+                    volume = int(last_row["Volume"])
+                    if len(hist) > 1:
+                        prev_close = float(hist.iloc[-2]["Close"])
+                    else:
+                        prev_close = open_price
+
+            if ltp is None:
+                raise ValueError("No price data returned from ticker")
+
+            ltp = round(float(ltp), 2)
+            prev_close = round(float(prev_close), 2) if prev_close else ltp
+            open_price = round(float(open_price), 2) if open_price else ltp
+            day_high = round(float(day_high), 2) if day_high else ltp
+            day_low = round(float(day_low), 2) if day_low else ltp
+            change = round(ltp - prev_close, 2)
+            change_pct = round((change / prev_close) * 100, 2) if prev_close > 0 else 0.0
+
+            quote = {
+                "symbol": clean_sym,
+                "ltp": ltp,
+                "prev_close": prev_close,
+                "open": open_price,
+                "high": day_high,
+                "low": day_low,
+                "change": change,
+                "change_percent": change_pct,
+                "volume": int(volume) if volume else 100000,
+                "timestamp": int(now),
+                "is_simulated": False
+            }
+            self._cache[clean_sym] = quote
+            self._last_fetch_time[clean_sym] = now
+            self._simulated_ticks[clean_sym] = ltp
+
+            if allow_simulation and not self.is_market_open():
+                return self._apply_micro_tick(clean_sym, quote)
+            return quote
+
+        except Exception as e:
+            # Fallback to baseline dictionary with micro simulation
+            base_price = NSE_DEFAULT_BASE_PRICES.get(clean_sym, 1000.0)
+            if clean_sym not in self._simulated_ticks:
+                self._simulated_ticks[clean_sym] = base_price
+
+            current_sim_price = self._simulated_ticks[clean_sym]
+            change = round(current_sim_price - base_price, 2)
+            change_pct = round((change / base_price) * 100, 2)
+
+            fallback_quote = {
+                "symbol": clean_sym,
+                "ltp": current_sim_price,
+                "prev_close": base_price,
+                "open": base_price,
+                "high": max(base_price, current_sim_price),
+                "low": min(base_price, current_sim_price),
+                "change": change,
+                "change_percent": change_pct,
+                "volume": 500000,
+                "timestamp": int(now),
+                "is_simulated": True
+            }
+            if allow_simulation:
+                return self._apply_micro_tick(clean_sym, fallback_quote)
+            return fallback_quote
+
+    def _apply_micro_tick(self, symbol: str, quote: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Creates realistic micro price variation for paper trading outside market hours.
+        """
+        current = self._simulated_ticks.get(symbol, quote["ltp"])
+        # Random step between -0.15% and +0.15%
+        delta_pct = (random.random() - 0.495) * 0.003
+        new_price = round(max(1.0, current * (1 + delta_pct)), 2)
+        self._simulated_ticks[symbol] = new_price
+
+        q = dict(quote)
+        q["ltp"] = new_price
+        q["high"] = max(q["high"], new_price)
+        q["low"] = min(q["low"], new_price)
+        q["change"] = round(new_price - q["prev_close"], 2)
+        q["change_percent"] = round((q["change"] / q["prev_close"]) * 100, 2) if q["prev_close"] > 0 else 0.0
+        q["timestamp"] = int(time.time())
+        q["is_simulated"] = True
+        return q
+
+    def get_historical_candles(
+        self,
+        symbol: str,
+        interval: str = "5m",
+        period: str = "5d"
+    ) -> List[Dict[str, Any]]:
+        """
+        Fetches OHLCV historical candle data formatted for TradingView Lightweight Charts:
+        Format: [ { "time": 1690000000, "open": 100.0, "high": 105.0, "low": 98.0, "close": 103.0, "volume": 5000 }, ... ]
+        Intervals: 1m, 5m, 15m, 1h, 2h, 4h, 1d
+        """
+        clean_sym = self._normalize_symbol(symbol)
+        try:
+            ticker = yf.Ticker(f"{clean_sym}.NS")
+            
+            # For 2h and 4h, fetch 1h data and aggregate
+            fetch_interval = interval
+            aggregate_hours = 1
+            if interval == "2h":
+                fetch_interval = "1h"
+                aggregate_hours = 2
+            elif interval == "4h":
+                fetch_interval = "1h"
+                aggregate_hours = 4
+
+            df = ticker.history(period=period, interval=fetch_interval)
+            
+            if df.empty:
+                # Fallback to 1d if intraday period is unavailable
+                df = ticker.history(period="3mo", interval="1d")
+
+            if df.empty:
+                return self._generate_synthetic_candles(clean_sym, count=60, interval=interval)
+
+            # Drop any rows containing NaN in OHLC values (common with current/unfinalized trading days in yfinance)
+            df = df.dropna(subset=["Open", "High", "Low", "Close"])
+
+            if df.empty:
+                return self._generate_synthetic_candles(clean_sym, count=60, interval=interval)
+
+            raw_candles = []
+            for idx, row in df.iterrows():
+                t_val = int(idx.timestamp()) if hasattr(idx, "timestamp") else int(time.time())
+                raw_candles.append({
+                    "time": t_val,
+                    "open": round(float(row["Open"]), 2),
+                    "high": round(float(row["High"]), 2),
+                    "low": round(float(row["Low"]), 2),
+                    "close": round(float(row["Close"]), 2),
+                    "volume": int(row["Volume"]) if "Volume" in row else 0
+                })
+
+            if aggregate_hours > 1 and raw_candles:
+                # Aggregate 1h bars into 2h or 4h bars
+                agg_candles = []
+                bucket_seconds = aggregate_hours * 3600
+                i = 0
+                while i < len(raw_candles):
+                    chunk = raw_candles[i:i + aggregate_hours]
+                    if chunk:
+                        agg_open = chunk[0]["open"]
+                        agg_close = chunk[-1]["close"]
+                        agg_high = max(c["high"] for c in chunk)
+                        agg_low = min(c["low"] for c in chunk)
+                        agg_vol = sum(c["volume"] for c in chunk)
+                        agg_candles.append({
+                            "time": chunk[0]["time"],
+                            "open": agg_open,
+                            "high": agg_high,
+                            "low": agg_low,
+                            "close": agg_close,
+                            "volume": agg_vol
+                        })
+                    i += aggregate_hours
+                return agg_candles
+
+            return raw_candles
+        except Exception:
+            return self._generate_synthetic_candles(clean_sym, count=60, interval=interval)
+
+    def _generate_synthetic_candles(self, symbol: str, count: int = 60) -> List[Dict[str, Any]]:
+        """
+        Generates realistic candlestick history for testing when offline.
+        """
+        base = NSE_DEFAULT_BASE_PRICES.get(symbol, 1000.0)
+        now = int(time.time())
+        step_seconds = 300  # 5 min candles
+        candles = []
+        current_close = base
+
+        for i in range(count, 0, -1):
+            t = now - (i * step_seconds)
+            open_p = current_close
+            change = (random.random() - 0.49) * (base * 0.005)
+            close_p = round(open_p + change, 2)
+            high_p = round(max(open_p, close_p) + (random.random() * base * 0.003), 2)
+            low_p = round(min(open_p, close_p) - (random.random() * base * 0.003), 2)
+            vol = random.randint(10000, 150000)
+            candles.append({
+                "time": t,
+                "open": open_p,
+                "high": high_p,
+                "low": low_p,
+                "close": close_p,
+                "volume": vol
+            })
+            current_close = close_p
+        return candles
+
+market_data = MarketDataProvider()

@@ -1,0 +1,82 @@
+from dataclasses import dataclass
+from typing import Literal
+
+@dataclass
+class TradeCharges:
+    turnover: float
+    brokerage: float
+    stt: float
+    exchange_charges: float
+    sebi_charges: float
+    stamp_duty: float
+    gst: float
+    total_charges: float
+    net_amount: float  # Amount deducted on buy (turnover + charges) or credited on sell (turnover - charges)
+
+def calculate_indian_charges(
+    action: Literal["BUY", "SELL"],
+    quantity: int,
+    price: float,
+    product_type: Literal["CNC", "MIS"] = "CNC",
+    flat_brokerage: float = 20.0
+) -> TradeCharges:
+    """
+    Calculates exact Indian equity trading charges modeled after Zerodha's equity charges calculator:
+    - Equity Delivery (CNC):
+        - Brokerage: Zero Brokerage (₹0)
+        - STT (Securities Transaction Tax): 0.1% on both Buy and Sell
+        - Exchange Transaction Charges: 0.00297% (NSE)
+        - SEBI Turnover Charges: ₹10 per crore (0.0001%)
+        - Stamp Duty: 0.015% (₹1500 per crore) on Buy only
+        - GST: 18% on (Brokerage + Exchange Transaction Charges + SEBI Charges)
+    - Equity Intraday (MIS):
+        - Brokerage: 0.03% or ₹20/executed order, whichever is lower
+        - STT: 0.025% on Sell side only (0% on Buy)
+        - Exchange Transaction Charges: 0.00297% (NSE)
+        - SEBI Turnover Charges: ₹10 per crore (0.0001%)
+        - Stamp Duty: 0.003% (₹300 per crore) on Buy only
+        - GST: 18% on (Brokerage + Exchange Transaction Charges + SEBI Charges)
+    """
+    turnover = round(quantity * price, 2)
+    
+    if product_type == "CNC":
+        # Zerodha Equity Delivery Brokerage is flat ₹0
+        brokerage = 0.0
+        # STT is 0.1% on both Buy and Sell
+        stt = round(turnover * 0.001, 2)
+        # Stamp duty is 0.015% on Buy only
+        stamp_duty = round(turnover * 0.00015, 2) if action == "BUY" else 0.0
+    else:  # MIS (Intraday)
+        # Zerodha Intraday Brokerage is 0.03% or ₹20 whichever is lower
+        brokerage = round(min(flat_brokerage, turnover * 0.0003), 2)
+        # STT is 0.025% on Sell only
+        stt = round(turnover * 0.00025, 2) if action == "SELL" else 0.0
+        # Stamp duty is 0.003% on Buy only
+        stamp_duty = round(turnover * 0.00003, 2) if action == "BUY" else 0.0
+        
+    # NSE Transaction charges: 0.00297%
+    exchange_charges = round(turnover * 0.0000297, 2)
+    # SEBI turnover charges: ₹10 per crore (0.0001%)
+    sebi_charges = round(turnover * 0.000001, 2)
+    
+    # 18% GST applies to Brokerage + Exchange Transaction Charges + SEBI charges
+    gst = round((brokerage + exchange_charges + sebi_charges) * 0.18, 2)
+    
+    total_charges = round(brokerage + stt + exchange_charges + sebi_charges + stamp_duty + gst, 2)
+    
+    if action == "BUY":
+        net_amount = round(turnover + total_charges, 2)
+    else:
+        net_amount = round(turnover - total_charges, 2)
+        
+    return TradeCharges(
+        turnover=turnover,
+        brokerage=brokerage,
+        stt=stt,
+        exchange_charges=exchange_charges,
+        sebi_charges=sebi_charges,
+        stamp_duty=stamp_duty,
+        gst=gst,
+        total_charges=total_charges,
+        net_amount=net_amount
+    )

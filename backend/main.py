@@ -1,0 +1,324 @@
+from fastapi import FastAPI, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from sqlmodel import Session, select
+from typing import List, Optional, Dict, Any
+from pydantic import BaseModel
+import time
+import json
+from datetime import datetime, timezone
+
+from models import (
+    engine, create_db_and_tables, User, Order, Position, Trade, WatchlistItem,
+    OrderType, OrderProduct, OrderCategory, OrderStatus
+)
+from engine import PaperTradingEngine, OrderExecutionError
+from market_data import market_data
+from streamer import stream_manager
+from backtester import backtester
+
+app = FastAPI(title="Indian Market Paper Trading API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+trading_engine = PaperTradingEngine()
+
+@app.on_event("startup")
+def on_startup():
+    create_db_and_tables()
+    with Session(engine) as session:
+        trading_engine.get_or_create_user(username="trader", initial_balance=1000000.0, session=session)
+
+def get_session():
+    with Session(engine, expire_on_commit=False) as session:
+        yield session
+
+class PlaceOrderRequest(BaseModel):
+    symbol: str
+    quantity: int
+    order_type: OrderType
+    price: Optional[float] = None  # If None, automatically filled with live market LTP
+    product_type: OrderProduct = OrderProduct.CNC
+    category: OrderCategory = OrderCategory.MARKET
+    trigger_price: Optional[float] = None
+    target_price: Optional[float] = None
+    parent_order_id: Optional[int] = None
+    username: str = "trader"
+
+class AddWatchlistRequest(BaseModel):
+    symbol: str
+    name: str = ""
+    exchange: str = "NSE"
+    username: str = "trader"
+
+# ==================== MARKET DATA ENDPOINTS ====================
+
+@app.get("/")
+def root():
+    return {
+        "status": "ONLINE",
+        "service": "Indian Market (NSE) Paper Trading API",
+        "documentation": "http://127.0.0.1:8000/docs",
+        "endpoints": {
+            "market_status": "/api/market/status",
+            "watchlist": "/api/watchlist",
+            "portfolio": "/api/portfolio",
+            "orders": "/api/orders",
+            "trades": "/api/trades",
+            "websocket_stream": "ws://127.0.0.1:8000/ws/market-data"
+        }
+    }
+
+@app.get("/api/market/quote/{symbol}")
+def get_quote(symbol: str):
+    """Returns live quote with LTP, day high/low, open, change %"""
+    quote = market_data.get_live_quote(symbol)
+    return quote
+
+@app.get("/api/market/candles/{symbol}")
+def get_candles(
+    symbol: str,
+    interval: str = Query("5m", description="1m, 5m, 15m, 1h, 2h, 4h, 1d"),
+    period: str = Query("5d", description="1d, 5d, 1mo, 3mo, 1y")
+):
+    """Returns historical OHLCV candles formatted for TradingView Lightweight Charts"""
+    candles = market_data.get_historical_candles(symbol, interval=interval, period=period)
+    return {
+        "symbol": symbol.upper().replace(".NS", ""),
+        "interval": interval,
+        "period": period,
+        "count": len(candles),
+        "candles": candles
+    }
+
+@app.get("/api/market/status")
+def get_market_status():
+    """Returns Indian Market status (open/closed, IST time)"""
+    is_open = market_data.is_market_open()
+    now_utc = datetime.now(timezone.utc)
+    ist_timestamp = now_utc.timestamp() + (5 * 3600 + 30 * 60)
+    ist_dt = datetime.fromtimestamp(ist_timestamp, tz=timezone.utc)
+    return {
+        "exchange": "NSE",
+        "is_open": is_open,
+        "ist_time": ist_dt.strftime("%Y-%m-%d %H:%M:%S IST"),
+        "trading_hours": "09:15 - 15:30 IST (Mon-Fri)"
+    }
+
+@app.websocket("/ws/market-data")
+async def websocket_market_data(websocket: WebSocket):
+    """Live bidirectional WebSocket for tick-by-tick streaming"""
+    await stream_manager.connect(websocket)
+    try:
+        while True:
+            data = await websocket.receive_text()
+            try:
+                msg = json.loads(data)
+                action = msg.get("action")
+                symbols = msg.get("symbols", [])
+                if action == "SUBSCRIBE":
+                    stream_manager.subscribe(websocket, symbols)
+                elif action == "UNSUBSCRIBE":
+                    stream_manager.unsubscribe(websocket, symbols)
+            except Exception:
+                pass
+    except WebSocketDisconnect:
+        stream_manager.disconnect(websocket)
+    except Exception:
+        stream_manager.disconnect(websocket)
+
+# ==================== PAPER TRADING / PORTFOLIO ENDPOINTS ====================
+
+@app.get("/api/user")
+def get_user_profile(username: str = "trader", session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == username)).first()
+    if not user:
+        user = trading_engine.get_or_create_user(username=username, session=session)
+    return user
+
+@app.get("/api/portfolio")
+def get_portfolio(username: str = "trader", session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == username)).first()
+    if not user:
+        user = trading_engine.get_or_create_user(username=username, session=session)
+
+    # Fetch live quotes for open holdings so MTM is accurately computed
+    positions = session.exec(select(Position).where(Position.user_id == user.id, Position.quantity > 0)).all()
+    live_prices = {}
+    for pos in positions:
+        quote = market_data.get_live_quote(pos.symbol)
+        live_prices[pos.symbol] = quote["ltp"]
+
+    return trading_engine.get_portfolio_summary(user_id=user.id, live_prices=live_prices, session=session)
+
+@app.post("/api/orders")
+def place_order(req: PlaceOrderRequest, session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == req.username)).first()
+    if not user:
+        user = trading_engine.get_or_create_user(username=req.username, session=session)
+
+    # If price was omitted, automatically fill at current live market LTP
+    exec_price = req.price
+    if exec_price is None or exec_price <= 0:
+        quote = market_data.get_live_quote(req.symbol)
+        exec_price = quote["ltp"]
+
+    try:
+        order = trading_engine.place_order(
+            user_id=user.id,
+            symbol=req.symbol,
+            quantity=req.quantity,
+            order_type=req.order_type,
+            price=exec_price,
+            product_type=req.product_type,
+            category=req.category,
+            trigger_price=req.trigger_price,
+            target_price=req.target_price,
+            parent_order_id=req.parent_order_id,
+            session=session
+        )
+        return {"status": "SUCCESS", "message": "Order executed successfully", "order": order}
+    except OrderExecutionError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Server error: {str(e)}")
+
+@app.post("/api/orders/{order_id}/cancel")
+def cancel_order(order_id: int, username: str = "trader", session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == username)).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    order = session.get(Order, order_id)
+    if not order or order.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.status != OrderStatus.PENDING:
+        raise HTTPException(status_code=400, detail=f"Cannot cancel order in status: {order.status}")
+
+    order.status = OrderStatus.CANCELLED
+    session.add(order)
+    session.commit()
+    session.refresh(order)
+    return {"status": "SUCCESS", "message": f"Order #{order_id} cancelled", "order": order}
+
+@app.get("/api/orders")
+def get_orders(username: str = "trader", session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == username)).first()
+    if not user:
+        return []
+    orders = session.exec(
+        select(Order).where(Order.user_id == user.id).order_by(Order.timestamp.desc())
+    ).all()
+    return orders
+
+@app.get("/api/trades")
+def get_trades(username: str = "trader", session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == username)).first()
+    if not user:
+        return []
+    trades = session.exec(
+        select(Trade).where(Trade.user_id == user.id).order_by(Trade.timestamp.desc())
+    ).all()
+    return trades
+
+@app.get("/api/watchlist")
+def get_watchlist(username: str = "trader", session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == username)).first()
+    if not user:
+        user = trading_engine.get_or_create_user(username=username, session=session)
+    items = session.exec(
+        select(WatchlistItem).where(WatchlistItem.user_id == user.id)
+    ).all()
+    
+    # Enrich watchlist with live quotes!
+    enriched = []
+    for it in items:
+        quote = market_data.get_live_quote(it.symbol)
+        enriched.append({
+            "id": it.id,
+            "symbol": it.symbol,
+            "name": it.name or it.symbol,
+            "exchange": it.exchange,
+            "ltp": quote["ltp"],
+            "change": quote["change"],
+            "change_percent": quote["change_percent"],
+            "high": quote["high"],
+            "low": quote["low"],
+            "open": quote["open"],
+            "volume": quote["volume"],
+            "is_simulated": quote.get("is_simulated", False)
+        })
+    return enriched
+
+@app.post("/api/watchlist")
+def add_watchlist_item(req: AddWatchlistRequest, session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == req.username)).first()
+    if not user:
+        user = trading_engine.get_or_create_user(username=req.username, session=session)
+    sym = req.symbol.upper().strip()
+
+    # Reject foreign/non-NSE registered stocks (e.g. NYSE/NASDAQ stocks)
+    if not market_data.is_valid_nse_symbol(sym):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Symbol '{sym}' is not registered on the National Stock Exchange of India (NSE). Only NSE equity instruments are supported."
+        )
+
+    existing = session.exec(
+        select(WatchlistItem).where(WatchlistItem.user_id == user.id, WatchlistItem.symbol == sym)
+    ).first()
+    if existing:
+        return {"status": "EXISTS", "item": existing}
+    new_item = WatchlistItem(symbol=sym, name=req.name or sym, exchange=req.exchange, user_id=user.id)
+    session.add(new_item)
+    session.commit()
+    session.refresh(new_item)
+    return {"status": "SUCCESS", "item": new_item}
+
+@app.delete("/api/watchlist/{item_id}")
+def delete_watchlist_item(item_id: int, session: Session = Depends(get_session)):
+    item = session.get(WatchlistItem, item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Watchlist item not found")
+    session.delete(item)
+    session.commit()
+    return {"status": "SUCCESS", "deleted_id": item_id}
+
+@app.post("/api/portfolio/reset")
+def reset_portfolio(username: str = "trader", session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.username == username)).first()
+    if not user:
+        user = trading_engine.get_or_create_user(username=username, session=session)
+    trading_engine.reset_account(user_id=user.id, session=session)
+    return {"status": "SUCCESS", "message": "Account reset back to ₹10,00,000"}
+
+class RunBacktestRequest(BaseModel):
+    symbol: str
+    strategy: str = "EMA_CROSS"
+    interval: str = "1d"
+    period: str = "1y"
+    initial_capital: float = 100000.0
+    params: Optional[Dict[str, Any]] = None
+
+@app.post("/api/backtest/run")
+def run_backtest_endpoint(req: RunBacktestRequest):
+    try:
+        results = backtester.run_backtest(
+            symbol=req.symbol,
+            strategy_name=req.strategy,
+            interval=req.interval,
+            period=req.period,
+            initial_capital=req.initial_capital,
+            params=req.params or {}
+        )
+        return {"status": "SUCCESS", "data": results}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
