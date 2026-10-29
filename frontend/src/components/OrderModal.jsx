@@ -12,7 +12,8 @@ export default function OrderModal({
   initialProductType = 'CNC',
   initialQuantity = 10,
   userPositions = [],
-  onOrderPlaced
+  onOrderPlaced,
+  username = 'trader'
 }) {
   if (!isOpen) return null;
 
@@ -130,7 +131,7 @@ export default function OrderModal({
         price: orderCategory === 'MARKET' ? null : Number(limitPrice),
         product_type: productType,
         category: orderCategory,
-        username: 'trader',
+        username: username,
       };
 
       if (enableStoploss && stoplossPrice) {

@@ -28,7 +28,11 @@ class OrderStatus(str, Enum):
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     username: str = Field(index=True, unique=True)
-    balance: float = Field(default=1000000.0)  # Default 10 Lakhs Virtual Cash
+    password_hash: Optional[str] = Field(default=None)  # None for temporary guest accounts
+    salt: Optional[str] = Field(default=None)
+    is_guest: bool = Field(default=False)
+    starting_balance: float = Field(default=1000000.0)
+    balance: float = Field(default=1000000.0)  # Virtual Cash
     realized_pnl: float = Field(default=0.0)
     total_charges_paid: float = Field(default=0.0)
     created_at: datetime = Field(default_factory=get_utc_now)
@@ -106,3 +110,18 @@ engine = create_engine(sqlite_url, connect_args={"check_same_thread": False})
 
 def create_db_and_tables():
     SQLModel.metadata.create_all(engine)
+    # Perform lightweight migration for existing databases if columns don't exist
+    from sqlalchemy import text
+    with engine.connect() as conn:
+        for col_def in [
+            ("password_hash", "TEXT"),
+            ("salt", "TEXT"),
+            ("is_guest", "BOOLEAN DEFAULT 0"),
+            ("starting_balance", "FLOAT DEFAULT 1000000.0")
+        ]:
+            col_name, col_type = col_def
+            try:
+                conn.execute(text(f"ALTER TABLE user ADD COLUMN {col_name} {col_type}"))
+                conn.commit()
+            except Exception:
+                pass  # column already exists

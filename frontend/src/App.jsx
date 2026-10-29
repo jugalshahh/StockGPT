@@ -17,9 +17,30 @@ import OrderModal from './components/OrderModal';
 import PositionsPanel from './components/PositionsPanel';
 import StrategyLab from './components/StrategyLab';
 import StockSearchAutocomplete from './components/StockSearchAutocomplete';
+import AuthModal from './components/AuthModal';
+import { User as UserIcon, LogOut, Sparkles } from 'lucide-react';
 import { API_BASE_URL, WS_BASE_URL } from './config';
 
 export default function App() {
+  const [currentUser, setCurrentUser] = useState(() => {
+    // 1. Check permanent logged-in user in localStorage
+    try {
+      const savedUser = localStorage.getItem('stockgpt_user');
+      if (savedUser) return JSON.parse(savedUser);
+    } catch (e) {}
+
+    // 2. Check temporary guest user in sessionStorage (persists across refresh, but clears on window close)
+    try {
+      const savedGuest = sessionStorage.getItem('stockgpt_guest_user');
+      if (savedGuest) return JSON.parse(savedGuest);
+    } catch (e) {}
+
+    return null; // Prompt login/signup modal
+  });
+
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [convertingGuest, setConvertingGuest] = useState(null);
+
   const [activeSymbol, setActiveSymbol] = useState('RELIANCE');
   const [isStrategyLabOpen, setIsStrategyLabOpen] = useState(false);
   const [timeframe, setTimeframe] = useState('5m');
@@ -153,10 +174,52 @@ export default function App() {
 
   const wsRef = useRef(null);
 
+  // Auth success handler
+  const handleAuthSuccess = (userData, isGuest = false) => {
+    setCurrentUser(userData);
+    setIsAuthModalOpen(false);
+    setConvertingGuest(null);
+
+    if (isGuest) {
+      sessionStorage.setItem('stockgpt_guest_user', JSON.stringify(userData));
+      localStorage.removeItem('stockgpt_user');
+    } else {
+      localStorage.setItem('stockgpt_user', JSON.stringify(userData));
+      sessionStorage.removeItem('stockgpt_guest_user');
+    }
+  };
+
+  // Logout handler
+  const handleLogout = () => {
+    localStorage.removeItem('stockgpt_user');
+    sessionStorage.removeItem('stockgpt_guest_user');
+    setCurrentUser(null);
+    setIsAuthModalOpen(true);
+  };
+
+  // Cleanup guest data on window close
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      const guestRaw = sessionStorage.getItem('stockgpt_guest_user');
+      if (guestRaw) {
+        try {
+          const guest = JSON.parse(guestRaw);
+          if (guest && guest.username && guest.is_guest) {
+            navigator.sendBeacon(`${API_BASE_URL}/api/auth/guest-cleanup?guest_username=${encodeURIComponent(guest.username)}`);
+          }
+        } catch (e) {}
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
+
   // 1. Fetch Initial Data
+  const usernameParam = currentUser ? currentUser.username : 'trader';
+
   const fetchWatchlist = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/watchlist`);
+      const res = await fetch(`${API_BASE_URL}/api/watchlist?username=${encodeURIComponent(usernameParam)}`);
       const data = await res.json();
       setWatchlist(data);
     } catch (e) {
@@ -166,7 +229,7 @@ export default function App() {
 
   const fetchPortfolio = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/portfolio`);
+      const res = await fetch(`${API_BASE_URL}/api/portfolio?username=${encodeURIComponent(usernameParam)}`);
       const data = await res.json();
       setPortfolio(data);
     } catch (e) {
@@ -176,7 +239,7 @@ export default function App() {
 
   const fetchOrders = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/orders`);
+      const res = await fetch(`${API_BASE_URL}/api/orders?username=${encodeURIComponent(usernameParam)}`);
       const data = await res.json();
       setOrders(data);
     } catch (e) {
@@ -186,7 +249,7 @@ export default function App() {
 
   const fetchTrades = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/trades`);
+      const res = await fetch(`${API_BASE_URL}/api/trades?username=${encodeURIComponent(usernameParam)}`);
       const data = await res.json();
       setTrades(data);
     } catch (e) {
@@ -232,7 +295,7 @@ export default function App() {
     fetchOrders();
     fetchTrades();
     fetchMarketStatus();
-  }, []);
+  }, [currentUser]);
 
   useEffect(() => {
     fetchCandles(activeSymbol, timeframe);
@@ -351,7 +414,7 @@ export default function App() {
       const res = await fetch(`${API_BASE_URL}/api/watchlist`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbol: sym, name: sym }),
+        body: JSON.stringify({ symbol: sym, name: sym, username: usernameParam }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -381,8 +444,8 @@ export default function App() {
   };
 
   const handleResetPortfolio = async () => {
-    if (window.confirm('Reset virtual portfolio back to initial ₹10,00,000 cash balance?')) {
-      await fetch(`${API_BASE_URL}/api/portfolio/reset`, { method: 'POST' });
+    if (window.confirm('Reset virtual portfolio back to initial cash balance?')) {
+      await fetch(`${API_BASE_URL}/api/portfolio/reset?username=${encodeURIComponent(usernameParam)}`, { method: 'POST' });
       fetchPortfolio();
       fetchOrders();
       fetchTrades();
@@ -471,16 +534,69 @@ export default function App() {
             title="Open Strategy Backtesting Lab"
           >
             <Activity size={14} />
-            <span>Strategy Lab</span>
+            <span className="hidden lg:inline">Strategy Lab</span>
           </button>
 
           <button
             onClick={handleResetPortfolio}
-            title="Reset Portfolio to ₹10,00,000"
+            title="Reset Portfolio"
             className="p-1.5 text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-lg transition-colors"
           >
             <RefreshCw size={14} />
           </button>
+
+          <div className="h-5 w-px bg-slate-800" />
+
+          {/* User Profile & Auth Trigger */}
+          {currentUser ? (
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 bg-dark-900 border border-slate-700/80 px-2.5 py-1 rounded-lg">
+                <div className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-[11px] text-white ${
+                  currentUser.is_guest ? 'bg-amber-600' : 'bg-emerald-600'
+                }`}>
+                  {currentUser.username.substring(0, 2).toUpperCase()}
+                </div>
+                <div className="hidden sm:block text-left">
+                  <div className="text-xs font-semibold text-white leading-none">
+                    {currentUser.username}
+                  </div>
+                  <div className="text-[9px] font-mono leading-none mt-0.5 text-slate-400">
+                    {currentUser.is_guest ? 'Guest Session' : 'Registered Trader'}
+                  </div>
+                </div>
+              </div>
+
+              {currentUser.is_guest && (
+                <button
+                  onClick={() => {
+                    setConvertingGuest(currentUser.username);
+                    setIsAuthModalOpen(true);
+                  }}
+                  className="hidden md:flex items-center gap-1 px-2.5 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-lg text-[11px] font-semibold transition-colors"
+                  title="Save current progress and create permanent account"
+                >
+                  <Sparkles size={12} />
+                  <span>Save Progress</span>
+                </button>
+              )}
+
+              <button
+                onClick={handleLogout}
+                className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors"
+                title="Log out or switch account"
+              >
+                <LogOut size={15} />
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setIsAuthModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shadow-md shadow-blue-900/40 transition-all"
+            >
+              <UserIcon size={14} />
+              <span>Sign In / Sign Up</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -655,6 +771,18 @@ export default function App() {
         initialQuantity={modalQuantity}
         userPositions={portfolio.positions || []}
         onOrderPlaced={handleOrderPlaced}
+        username={usernameParam}
+      />
+
+      {/* Auth Modal (Login / Sign Up / Continue as Guest) */}
+      <AuthModal
+        isOpen={!currentUser || isAuthModalOpen}
+        onAuthSuccess={handleAuthSuccess}
+        guestUsernameToConvert={convertingGuest}
+        onClose={currentUser ? () => {
+          setIsAuthModalOpen(false);
+          setConvertingGuest(null);
+        } : null}
       />
 
       {/* Strategy Backtesting Lab Modal */}

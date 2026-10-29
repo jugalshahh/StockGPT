@@ -5,6 +5,8 @@ from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 import time
 import json
+import hashlib
+import secrets
 from datetime import datetime, timezone
 
 from models import (
@@ -27,6 +29,31 @@ app.add_middleware(
 )
 
 trading_engine = PaperTradingEngine()
+
+# Password hashing utilities
+def hash_password(password: str, salt: str) -> str:
+    return hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
+
+def verify_password(password: str, salt: str, password_hash: str) -> bool:
+    return hash_password(password, salt) == password_hash
+
+class SignUpRequest(BaseModel):
+    username: str
+    password: str
+    initial_balance: float = 1000000.0
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+class GuestSessionRequest(BaseModel):
+    guest_id: Optional[str] = None
+    initial_balance: float = 1000000.0
+
+class ConvertGuestRequest(BaseModel):
+    guest_username: str
+    new_username: str
+    password: str
 
 @app.on_event("startup")
 def on_startup():
@@ -136,6 +163,228 @@ async def websocket_market_data(websocket: WebSocket):
         stream_manager.disconnect(websocket)
     except Exception:
         stream_manager.disconnect(websocket)
+
+# ==================== AUTHENTICATION & USER ENDPOINTS ====================
+
+@app.get("/api/auth/check-username")
+def check_username_availability(username: str = Query(...), session: Session = Depends(get_session)):
+    clean_username = username.strip()
+    if not clean_username:
+        return {"available": False, "message": "Username cannot be empty"}
+    existing = session.exec(select(User).where(User.username == clean_username)).first()
+    if existing:
+        return {"available": False, "message": "Username already taken. Please choose another username."}
+    return {"available": True, "message": "Username is available"}
+
+@app.post("/api/auth/signup")
+def signup(req: SignUpRequest, session: Session = Depends(get_session)):
+    clean_username = req.username.strip()
+    if not clean_username:
+        raise HTTPException(status_code=400, detail="Username cannot be empty")
+    if len(req.password) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters long")
+
+    existing = session.exec(select(User).where(User.username == clean_username)).first()
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Username '{clean_username}' is already signed up. Please log in or pick a different username."
+        )
+
+    salt = secrets.token_hex(16)
+    p_hash = hash_password(req.password, salt)
+
+    user = User(
+        username=clean_username,
+        password_hash=p_hash,
+        salt=salt,
+        is_guest=False,
+        starting_balance=req.initial_balance,
+        balance=req.initial_balance,
+        realized_pnl=0.0,
+        total_charges_paid=0.0
+    )
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+
+    # Initialize default watchlist
+    default_symbols = [
+        ("RELIANCE", "Reliance Industries Ltd"),
+        ("TCS", "Tata Consultancy Services Ltd"),
+        ("HDFCBANK", "HDFC Bank Ltd"),
+        ("INFY", "Infosys Ltd"),
+        ("ICICIBANK", "ICICI Bank Ltd"),
+        ("ITC", "ITC Limited"),
+        ("BHARTIARTL", "Bharti Airtel Ltd"),
+        ("SBIN", "State Bank of India")
+    ]
+    for sym, name in default_symbols:
+        session.add(WatchlistItem(symbol=sym, name=name, exchange="NSE", user_id=user.id))
+    session.commit()
+
+    return {
+        "status": "SUCCESS",
+        "message": "User registered successfully",
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "balance": user.balance,
+            "is_guest": False,
+            "created_at": user.created_at
+        }
+    }
+
+@app.post("/api/auth/login")
+def login(req: LoginRequest, session: Session = Depends(get_session)):
+    clean_username = req.username.strip()
+    user = session.exec(select(User).where(User.username == clean_username)).first()
+    if not user or not user.password_hash or not user.salt:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid username or password. If you don't have an account, please Sign Up."
+        )
+
+    if not verify_password(req.password, user.salt, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid password.")
+
+    return {
+        "status": "SUCCESS",
+        "message": "Login successful",
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "balance": user.balance,
+            "is_guest": False,
+            "created_at": user.created_at
+        }
+    }
+
+@app.post("/api/auth/guest")
+def create_or_resume_guest(req: GuestSessionRequest, session: Session = Depends(get_session)):
+    """
+    Creates an ephemeral guest session or resumes an existing one during the browser session.
+    """
+    guest_username = req.guest_id
+    if guest_username:
+        user = session.exec(select(User).where(User.username == guest_username, User.is_guest == True)).first()
+        if user:
+            return {
+                "status": "SUCCESS",
+                "user": {
+                    "id": user.id,
+                    "username": user.username,
+                    "balance": user.balance,
+                    "is_guest": True,
+                    "created_at": user.created_at
+                }
+            }
+
+    # Generate new unique guest id
+    random_id = secrets.token_hex(4)
+    guest_username = f"guest_{random_id}"
+    user = User(
+        username=guest_username,
+        is_guest=True,
+        starting_balance=req.initial_balance,
+        balance=req.initial_balance,
+        realized_pnl=0.0,
+        total_charges_paid=0.0
+    )
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+
+    # Add default bluechip watchlist for guest
+    default_symbols = [
+        ("RELIANCE", "Reliance Industries Ltd"),
+        ("TCS", "Tata Consultancy Services Ltd"),
+        ("HDFCBANK", "HDFC Bank Ltd"),
+        ("INFY", "Infosys Ltd"),
+        ("TATAMOTORS", "Tata Motors Ltd"),
+        ("SBIN", "State Bank of India")
+    ]
+    for sym, name in default_symbols:
+        session.add(WatchlistItem(symbol=sym, name=name, exchange="NSE", user_id=user.id))
+    session.commit()
+
+    return {
+        "status": "SUCCESS",
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "balance": user.balance,
+            "is_guest": True,
+            "created_at": user.created_at
+        }
+    }
+
+@app.post("/api/auth/convert-guest")
+def convert_guest(req: ConvertGuestRequest, session: Session = Depends(get_session)):
+    """
+    Converts a guest's current session, holdings, trades, and orders into a permanent registered user account!
+    """
+    clean_username = req.new_username.strip()
+    if not clean_username:
+        raise HTTPException(status_code=400, detail="Username cannot be empty")
+    if len(req.password) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters")
+
+    existing = session.exec(select(User).where(User.username == clean_username)).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Username '{clean_username}' is already taken.")
+
+    guest_user = session.exec(select(User).where(User.username == req.guest_username, User.is_guest == True)).first()
+    if not guest_user:
+        raise HTTPException(status_code=404, detail="Guest session not found")
+
+    salt = secrets.token_hex(16)
+    p_hash = hash_password(req.password, salt)
+
+    guest_user.username = clean_username
+    guest_user.password_hash = p_hash
+    guest_user.salt = salt
+    guest_user.is_guest = False
+
+    session.add(guest_user)
+    session.commit()
+    session.refresh(guest_user)
+
+    return {
+        "status": "SUCCESS",
+        "message": "Account successfully converted from Guest to Registered User!",
+        "user": {
+            "id": guest_user.id,
+            "username": guest_user.username,
+            "balance": guest_user.balance,
+            "is_guest": False,
+            "created_at": guest_user.created_at
+        }
+    }
+
+@app.post("/api/auth/guest-cleanup")
+def cleanup_guest(guest_username: str = Query(...), session: Session = Depends(get_session)):
+    """
+    Removes guest session records when guest closes the browser.
+    """
+    user = session.exec(select(User).where(User.username == guest_username, User.is_guest == True)).first()
+    if user:
+        # Delete orders, positions, trades, watchlist items
+        orders = session.exec(select(Order).where(Order.user_id == user.id)).all()
+        for o in orders:
+            session.delete(o)
+        positions = session.exec(select(Position).where(Position.user_id == user.id)).all()
+        for p in positions:
+            session.delete(p)
+        trades = session.exec(select(Trade).where(Trade.user_id == user.id)).all()
+        for t in trades:
+            session.delete(t)
+        wl = session.exec(select(WatchlistItem).where(WatchlistItem.user_id == user.id)).all()
+        for w in wl:
+            session.delete(w)
+        session.delete(user)
+        session.commit()
+    return {"status": "SUCCESS", "message": "Guest data cleared"}
 
 # ==================== PAPER TRADING / PORTFOLIO ENDPOINTS ====================
 
