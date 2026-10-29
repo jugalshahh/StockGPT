@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Search, Plus, Trash2, TrendingUp, TrendingDown } from 'lucide-react';
+import StockSearchAutocomplete from './StockSearchAutocomplete';
 
 export default function Watchlist({
   watchlist = [],
@@ -13,10 +14,17 @@ export default function Watchlist({
   const [searchTerm, setSearchTerm] = useState('');
 
   const handleAdd = (e) => {
-    e.preventDefault();
+    if (e && e.preventDefault) e.preventDefault();
     if (!newSymbolInput.trim()) return;
     onAddSymbol(newSymbolInput.trim().toUpperCase());
     setNewSymbolInput('');
+  };
+
+  const handleAutocompleteSelect = (item) => {
+    if (item && item.symbol) {
+      onAddSymbol(item.symbol.toUpperCase());
+      setNewSymbolInput('');
+    }
   };
 
   const filtered = watchlist.filter((item) =>
@@ -33,18 +41,18 @@ export default function Watchlist({
           <span className="text-[11px] font-mono text-slate-500">{watchlist.length} STOCKS</span>
         </div>
 
-        {/* Add Symbol Input */}
-        <form onSubmit={handleAdd} className="flex gap-1.5">
-          <input
-            type="text"
-            placeholder="Add NSE Symbol (e.g. INFY)"
+        {/* Add Symbol Input with Autocomplete */}
+        <form onSubmit={handleAdd} className="flex gap-1.5 items-center">
+          <StockSearchAutocomplete
             value={newSymbolInput}
-            onChange={(e) => setNewSymbolInput(e.target.value)}
-            className="w-full bg-dark-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 uppercase font-mono"
+            onChange={setNewSymbolInput}
+            onSelect={handleAutocompleteSelect}
+            placeholder="Search & Add NSE Stock..."
+            className="flex-1"
           />
           <button
             type="submit"
-            className="bg-blue-600 hover:bg-blue-500 text-white p-1.5 rounded-lg shrink-0"
+            className="bg-blue-600 hover:bg-blue-500 text-white p-1.5 rounded-lg shrink-0 h-[30px] w-[30px] flex items-center justify-center transition-colors"
             title="Add to Watchlist"
           >
             <Plus size={16} />

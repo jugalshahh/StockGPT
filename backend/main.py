@@ -58,6 +58,11 @@ class AddWatchlistRequest(BaseModel):
 
 # ==================== MARKET DATA ENDPOINTS ====================
 
+@app.get("/api/market/search")
+def search_symbols(q: str = Query("", description="Symbol or company name prefix to search"), limit: int = 15):
+    """TradingView-style autocomplete search for NSE symbols and company names"""
+    return market_data.search_symbols(query=q, limit=limit)
+
 @app.get("/")
 def root():
     return {

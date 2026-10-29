@@ -16,6 +16,7 @@ import Watchlist from './components/Watchlist';
 import OrderModal from './components/OrderModal';
 import PositionsPanel from './components/PositionsPanel';
 import StrategyLab from './components/StrategyLab';
+import StockSearchAutocomplete from './components/StockSearchAutocomplete';
 import { API_BASE_URL, WS_BASE_URL } from './config';
 
 export default function App() {
@@ -421,9 +422,18 @@ export default function App() {
           {/* Active Stock Details & Controls Header */}
           <div className="h-12 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-4">
+              {/* Quick Symbol Switcher with Autocomplete */}
+              <div className="w-52">
+                <StockSearchAutocomplete
+                  value={activeSymbol}
+                  onChange={(sym) => {}}
+                  onSelect={(item) => setActiveSymbol(item.symbol)}
+                  placeholder="Switch stock..."
+                />
+              </div>
+
               <div>
-                <span className="font-bold text-base text-white">{activeSymbol}</span>
-                <span className="text-[10px] text-slate-500 font-mono ml-2">NSE EQ</span>
+                <span className="text-[10px] text-slate-500 font-mono">NSE EQ</span>
               </div>
 
               <div className="flex items-center gap-2">

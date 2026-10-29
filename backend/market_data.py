@@ -1,6 +1,8 @@
 import asyncio
 import time
 import random
+import csv
+import os
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 import yfinance as yf
@@ -26,6 +28,83 @@ class MarketDataProvider:
         self._last_fetch_time: Dict[str, float] = {}
         self._cache_ttl = 5.0  # 5-second cache for REST queries to prevent rate-limits
         self._simulated_ticks: Dict[str, float] = {}
+        self._nse_symbols_catalog: List[Dict[str, str]] = []
+        self._load_nse_catalog()
+
+    def _load_nse_catalog(self):
+        """Loads all NSE listed symbols and company names for fast autocomplete and search."""
+        catalog = []
+        seen = set()
+        csv_path = os.path.join(os.path.dirname(__file__), "nse_symbols.csv")
+        if os.path.exists(csv_path):
+            try:
+                with open(csv_path, mode="r", encoding="utf-8") as f:
+                    reader = csv.DictReader(f)
+                    for row in reader:
+                        sym = (row.get("SYMBOL") or "").strip().upper()
+                        name = (row.get("NAME OF COMPANY") or sym).strip()
+                        if sym and sym not in seen:
+                            seen.add(sym)
+                            catalog.append({
+                                "symbol": sym,
+                                "name": name,
+                                "exchange": "NSE"
+                            })
+            except Exception as e:
+                print(f"Error loading NSE CSV catalog: {e}")
+
+        # Ensure top default stocks are included
+        for sym, _ in NSE_DEFAULT_BASE_PRICES.items():
+            if sym not in seen:
+                seen.add(sym)
+                catalog.append({
+                    "symbol": sym,
+                    "name": f"{sym} Limited",
+                    "exchange": "NSE"
+                })
+
+        self._nse_symbols_catalog = catalog
+
+    def search_symbols(self, query: str, limit: int = 15) -> List[Dict[str, str]]:
+        """
+        TradingView-style symbol search:
+        Matches stocks where symbol or name starts with query, or contains query.
+        Exact/prefix matches on symbol come first.
+        """
+        q = query.strip().upper()
+        if not q:
+            return self._nse_symbols_catalog[:limit]
+
+        exact_matches = []
+        prefix_sym_matches = []
+        prefix_name_matches = []
+        contains_sym_matches = []
+        contains_name_matches = []
+
+        for item in self._nse_symbols_catalog:
+            sym = item["symbol"]
+            name_upper = item["name"].upper()
+
+            if sym == q:
+                exact_matches.append(item)
+            elif sym.startswith(q):
+                prefix_sym_matches.append(item)
+            elif name_upper.startswith(q):
+                prefix_name_matches.append(item)
+            elif q in sym:
+                contains_sym_matches.append(item)
+            elif q in name_upper:
+                contains_name_matches.append(item)
+
+        results = (
+            exact_matches +
+            prefix_sym_matches +
+            prefix_name_matches +
+            contains_sym_matches +
+            contains_name_matches
+        )
+
+        return results[:limit]
 
     def _normalize_symbol(self, symbol: str) -> str:
         return symbol.upper().replace(".NS", "").strip()
