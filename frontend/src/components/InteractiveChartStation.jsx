@@ -577,8 +577,16 @@ export default function InteractiveChartStation({
     window.addEventListener('resize', handleResize);
     setTimeout(handleResize, 100);
 
+    const resizeObserver = new ResizeObserver(() => {
+      handleResize();
+    });
+    if (chartContainerRef.current) {
+      resizeObserver.observe(chartContainerRef.current);
+    }
+
     return () => {
       window.removeEventListener('resize', handleResize);
+      resizeObserver.disconnect();
       try {
         candleSeries.detachPrimitive(plugin);
         chart.remove();

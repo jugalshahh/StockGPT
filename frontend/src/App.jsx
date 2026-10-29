@@ -42,6 +42,85 @@ export default function App() {
   const [marketStatus, setMarketStatus] = useState({ is_open: false, ist_time: '' });
   const [liveIstTime, setLiveIstTime] = useState('');
 
+  // Dynamic layout dimensions (TradingView-style resizable chart height and watchlist width)
+  const [watchlistWidth, setWatchlistWidth] = useState(() => {
+    try {
+      const saved = localStorage.getItem('layout_watchlist_width');
+      if (saved) return Number(saved);
+    } catch (e) {}
+    return 320;
+  });
+
+  const [bottomPanelHeight, setBottomPanelHeight] = useState(() => {
+    try {
+      const saved = localStorage.getItem('layout_bottom_panel_height');
+      if (saved) return Number(saved);
+    } catch (e) {}
+    return 240;
+  });
+
+  const isResizingWidthRef = useRef(false);
+  const isResizingHeightRef = useRef(false);
+
+  // Resize handlers
+  const handleStartResizeWidth = (e) => {
+    e.preventDefault();
+    isResizingWidthRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (moveEvent) => {
+      if (!isResizingWidthRef.current) return;
+      const newWidth = window.innerWidth - moveEvent.clientX;
+      if (newWidth >= 220 && newWidth <= 600) {
+        setWatchlistWidth(newWidth);
+        try {
+          localStorage.setItem('layout_watchlist_width', String(newWidth));
+        } catch (err) {}
+      }
+    };
+
+    const onMouseUp = () => {
+      isResizingWidthRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const handleStartResizeHeight = (e) => {
+    e.preventDefault();
+    isResizingHeightRef.current = true;
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (moveEvent) => {
+      if (!isResizingHeightRef.current) return;
+      const newHeight = window.innerHeight - moveEvent.clientY;
+      if (newHeight >= 100 && newHeight <= window.innerHeight * 0.75) {
+        setBottomPanelHeight(newHeight);
+        try {
+          localStorage.setItem('layout_bottom_panel_height', String(newHeight));
+        } catch (err) {}
+      }
+    };
+
+    const onMouseUp = () => {
+      isResizingHeightRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
   // Live ticking IST clock (Asia/Kolkata)
   useEffect(() => {
     const updateTime = () => {
@@ -407,18 +486,8 @@ export default function App() {
 
       {/* Main Workspace */}
       <div className="flex-1 flex overflow-hidden">
-        {/* Left Watchlist Sidebar */}
-        <Watchlist
-          watchlist={watchlist}
-          activeSymbol={activeSymbol}
-          onSelectSymbol={setActiveSymbol}
-          onAddSymbol={handleAddSymbol}
-          onRemoveSymbol={handleRemoveSymbol}
-          ticks={ticks}
-        />
-
-        {/* Center / Right Trading Station */}
-        <div className="flex-1 flex flex-col overflow-hidden">
+        {/* Left / Center Trading Station */}
+        <div className="flex-1 flex flex-col overflow-hidden min-w-0">
           {/* Active Stock Details & Controls Header */}
           <div className="h-12 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-4">
@@ -507,8 +576,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Interactive Chart Station with Drawing Tools & Indicators */}
-          <div className="flex-1 w-full bg-dark-800 relative min-h-[380px] overflow-hidden">
+          {/* Interactive Dynamic Chart Station */}
+          <div className="flex-1 w-full bg-dark-800 relative min-h-[200px] overflow-hidden">
             <InteractiveChartStation
               symbol={activeSymbol}
               candles={candles}
@@ -518,8 +587,20 @@ export default function App() {
             />
           </div>
 
-          {/* Bottom Positions & Orders Panel */}
-          <div className="h-64 shrink-0">
+          {/* Horizontal Drag Resize Bar between Chart & Positions (TradingView-style) */}
+          <div
+            onMouseDown={handleStartResizeHeight}
+            className="h-1.5 bg-slate-800/80 hover:bg-blue-500 cursor-row-resize shrink-0 transition-colors flex items-center justify-center group"
+            title="Drag to resize Chart and Positions"
+          >
+            <div className="w-10 h-0.5 bg-slate-600 group-hover:bg-white rounded-full transition-colors" />
+          </div>
+
+          {/* Bottom Positions & Orders Panel with dynamic height */}
+          <div
+            style={{ height: `${bottomPanelHeight}px` }}
+            className="shrink-0 overflow-hidden"
+          >
             <PositionsPanel
               positions={livePositions}
               orders={orders}
@@ -537,6 +618,28 @@ export default function App() {
               }}
             />
           </div>
+        </div>
+
+        {/* Vertical Drag Resize Bar between Trading Station & Watchlist (TradingView-style) */}
+        <div
+          onMouseDown={handleStartResizeWidth}
+          className="w-1.5 bg-slate-800/80 hover:bg-blue-500 cursor-col-resize shrink-0 transition-colors flex items-center justify-center group"
+          title="Drag left/right to resize Watchlist"
+        >
+          <div className="h-10 w-0.5 bg-slate-600 group-hover:bg-white rounded-full transition-colors" />
+        </div>
+
+        {/* Right Watchlist Sidebar (Dynamic Width, shifted to Right like TradingView) */}
+        <div
+          style={{ width: `${watchlistWidth}px` }}
+          className="shrink-0 h-full border-l border-slate-800 bg-dark-800 overflow-hidden"
+        >
+          <Watchlist
+            activeSymbol={activeSymbol}
+            onSelectSymbol={setActiveSymbol}
+            ticks={ticks}
+            backendWatchlist={watchlist}
+          />
         </div>
       </div>
 
