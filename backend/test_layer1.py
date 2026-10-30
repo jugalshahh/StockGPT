@@ -16,8 +16,8 @@ def test_indian_charges_buy_delivery():
     # Buy 100 shares of RELIANCE at ₹3000 -> Turnover = ₹3,00,000
     charges = calculate_indian_charges(action="BUY", quantity=100, price=3000.0, product_type="CNC")
     assert charges.turnover == 300000.0
-    # Brokerage: min(20, 300000 * 0.0003 = 90) = 20.0
-    assert charges.brokerage == 20.0
+    # Zerodha delivery brokerage is ₹0
+    assert charges.brokerage == 0.0
     # STT: 0.1% = 300.0
     assert charges.stt == 300.0
     # Stamp duty: 0.015% = 45.0
