@@ -18,7 +18,8 @@ import PositionsPanel from './components/PositionsPanel';
 import StrategyLab from './components/StrategyLab';
 import StockSearchAutocomplete from './components/StockSearchAutocomplete';
 import AuthModal from './components/AuthModal';
-import { User as UserIcon, LogOut, Sparkles } from 'lucide-react';
+import AICopilotDrawer from './components/AICopilotDrawer';
+import { User as UserIcon, LogOut, Sparkles, Bot } from 'lucide-react';
 import { API_BASE_URL, WS_BASE_URL } from './config';
 
 export default function App() {
@@ -43,6 +44,8 @@ export default function App() {
 
   const [activeSymbol, setActiveSymbol] = useState('RELIANCE');
   const [isStrategyLabOpen, setIsStrategyLabOpen] = useState(false);
+  const [isAICopilotOpen, setIsAICopilotOpen] = useState(false);
+  const [highlightRequest, setHighlightRequest] = useState(null);
   const [timeframe, setTimeframe] = useState('5m');
   const [candles, setCandles] = useState([]);
   const [watchlist, setWatchlist] = useState([]);
@@ -529,6 +532,19 @@ export default function App() {
           </div>
 
           <button
+            onClick={() => setIsAICopilotOpen((prev) => !prev)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md transition-all ${
+              isAICopilotOpen
+                ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-blue-900/60 ring-1 ring-blue-400'
+                : 'bg-dark-900 hover:bg-slate-800 text-blue-400 hover:text-blue-300 border border-blue-500/30'
+            }`}
+            title="Toggle AI Quantitative Copilot (Gemini)"
+          >
+            <Sparkles size={14} className={isAICopilotOpen ? 'animate-spin' : ''} />
+            <span className="font-sans">AI Copilot</span>
+          </button>
+
+          <button
             onClick={() => setIsStrategyLabOpen(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shadow-md shadow-blue-900/40 transition-all"
             title="Open Strategy Backtesting Lab"
@@ -700,6 +716,19 @@ export default function App() {
               currentTick={activeTick}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
+              highlightRequest={highlightRequest}
+            />
+
+            {/* AI Copilot In-Chart Drawer (Points 1 & 3) */}
+            <AICopilotDrawer
+              symbol={activeSymbol}
+              timeframe={timeframe}
+              candles={candles}
+              isOpen={isAICopilotOpen}
+              onClose={() => setIsAICopilotOpen(false)}
+              onHighlightPattern={(pattern) => {
+                setHighlightRequest({ pattern, timestamp: Date.now() });
+              }}
             />
           </div>
 

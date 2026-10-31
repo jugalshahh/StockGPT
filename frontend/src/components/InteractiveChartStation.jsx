@@ -317,6 +317,7 @@ export default function InteractiveChartStation({
   candles = [],
   currentTick = null,
   timeframe = '5m',
+  highlightRequest = null,
 }) {
   const chartContainerRef = useRef(null);
   const rsiContainerRef = useRef(null);
@@ -404,6 +405,66 @@ export default function InteractiveChartStation({
     } catch (e) {}
     pluginRef.current?.requestUpdate();
   }, [symbol]);
+
+  // Handle external AI Pattern Highlight requests (Points 1 & 3)
+  useEffect(() => {
+    if (!highlightRequest || !chartRef.current || !candleSeriesRef.current) return;
+    try {
+      const { pattern } = highlightRequest;
+      if (!pattern) return;
+
+      const timeScale = chartRef.current.timeScale();
+      const allCandles = candles || [];
+      if (!allCandles.length) return;
+
+      // Find logical index for start and end times
+      const findLogicalIndex = (targetTime) => {
+        let closestIdx = 0;
+        let minDiff = Infinity;
+        for (let i = 0; i < allCandles.length; i++) {
+          const diff = Math.abs(allCandles[i].time - targetTime);
+          if (diff < minDiff) {
+            minDiff = diff;
+            closestIdx = i;
+          }
+        }
+        return closestIdx;
+      };
+
+      const startIdx = pattern.time_start ? findLogicalIndex(pattern.time_start) : Math.max(0, allCandles.length - 20);
+      const endIdx = pattern.time_end ? findLogicalIndex(pattern.time_end) : allCandles.length - 1;
+
+      const p1_price = pattern.price_level || allCandles[startIdx]?.low || 1000;
+      const p2_price = pattern.neckline || pattern.target_level || (p1_price * 1.01);
+
+      // Create a highlight rectangle drawing
+      const highlightBox = {
+        id: `ai_pattern_${Date.now()}`,
+        type: 'rectangle',
+        p1: { logical: startIdx, price: p1_price },
+        p2: { logical: Math.max(startIdx + 2, endIdx), price: p2_price },
+        color: pattern.type?.includes('bullish') ? '#10b981' : '#f43f5e',
+        fillColor: pattern.type?.includes('bullish') ? 'rgba(16, 185, 129, 0.2)' : 'rgba(244, 63, 94, 0.2)',
+        label: pattern.name || 'AI Detected Pattern'
+      };
+
+      setDrawings((prev) => {
+        const updated = [...prev, highlightBox];
+        try {
+          localStorage.setItem(`drawings_${symbol}`, JSON.stringify(updated));
+        } catch (e) {}
+        return updated;
+      });
+
+      setSelectedId(highlightBox.id);
+
+      // Scroll chart view to focus on the pattern
+      timeScale.scrollToPosition(0, true);
+      pluginRef.current?.requestUpdate();
+    } catch (err) {
+      console.error('Error applying AI highlight to chart:', err);
+    }
+  }, [highlightRequest, symbol, candles]);
 
   // 2. Initialize Main Candlestick Chart
   useEffect(() => {

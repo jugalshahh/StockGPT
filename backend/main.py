@@ -573,6 +573,44 @@ def run_backtest_endpoint(req: RunBacktestRequest):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+class AICopilotQueryRequest(BaseModel):
+    symbol: str
+    timeframe: str = "15m"
+    query: str
+    visible_candles: Optional[List[Dict[str, Any]]] = None
+
+@app.post("/api/ai/copilot")
+def ai_copilot_endpoint(req: AICopilotQueryRequest):
+    try:
+        from ai_context import build_quantitative_market_snapshot
+        from ai_service import ai_copilot
+
+        # If frontend didn't pass candles, fetch them from market provider
+        candles = req.visible_candles
+        if not candles or len(candles) < 10:
+            candles = market_data.get_historical_candles(req.symbol, interval=req.timeframe, period="5d")
+
+        # Fetch higher timeframe macro candles for multi-timeframe confluence
+        macro_tf = "1h" if req.timeframe in ["1m", "5m", "15m"] else "1d"
+        macro_period = "1mo" if macro_tf == "1h" else "6mo"
+        macro_candles = market_data.get_historical_candles(req.symbol, interval=macro_tf, period=macro_period)
+
+        # Build comprehensive quantitative snapshot
+        snapshot = build_quantitative_market_snapshot(
+            symbol=req.symbol,
+            timeframe=req.timeframe,
+            candles=candles,
+            macro_candles=macro_candles
+        )
+
+        response = ai_copilot.generate_copilot_response(
+            user_query=req.query,
+            market_snapshot=snapshot
+        )
+        return {"status": "SUCCESS", "data": response}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AI Copilot Error: {str(e)}")
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
