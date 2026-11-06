@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
@@ -104,8 +106,10 @@ class WatchlistItem(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id")
     user: Optional[User] = Relationship(back_populates="watchlist_items")
 
-sqlite_file_name = "paper_trading.db"
-sqlite_url = f"sqlite:///{sqlite_file_name}"
+# Consistent absolute path so the exact same SQLite database is accessed regardless of CWD
+BACKEND_DIR = Path(__file__).resolve().parent
+DB_PATH = BACKEND_DIR / "paper_trading.db"
+sqlite_url = f"sqlite:///{DB_PATH.as_posix()}"
 engine = create_engine(sqlite_url, connect_args={"check_same_thread": False})
 
 def create_db_and_tables():
