@@ -41,7 +41,11 @@ class StockAICopilot:
         self.api_key = os.environ.get("GEMINI_API_KEY")
         self.client = None
         if self.api_key:
-            self.client = genai.Client(api_key=self.api_key)
+            # Force v1beta api_version so system_instruction / developer instruction is fully enabled
+            self.client = genai.Client(
+                api_key=self.api_key,
+                http_options=types.HttpOptions(api_version="v1beta")
+            )
 
     def generate_copilot_response(
         self,
