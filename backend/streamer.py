@@ -58,17 +58,26 @@ class MarketStreamManager:
         return all_symbols
 
     async def _broadcast_loop(self):
-        """Broadcasts live ticks to connected clients every 1 second."""
+        """Broadcasts live ticks to connected clients every 1 second without blocking asyncio loop."""
         while self._running:
             try:
-                active_syms = self.get_all_active_symbols()
+                active_syms = list(self.get_all_active_symbols())
                 if active_syms:
-                    # Fetch latest ticks
-                    latest_quotes = {sym: market_data.get_live_quote(sym) for sym in active_syms}
-                    live_ltp_map = {sym: q["ltp"] for sym, q in latest_quotes.items()}
+                    # Non-blocking parallel fetch of latest quotes using thread pool
+                    fetch_tasks = [asyncio.to_thread(market_data.get_live_quote, sym) for sym in active_syms]
+                    quotes_list = await asyncio.gather(*fetch_tasks, return_exceptions=True)
 
-                    # Check and auto-execute any pending Stoploss or Target trigger orders!
-                    executed_orders = self._engine.check_and_execute_pending_orders(live_ltp_map)
+                    latest_quotes = {}
+                    for sym, res in zip(active_syms, quotes_list):
+                        if isinstance(res, dict):
+                            latest_quotes[sym] = res
+
+                    live_ltp_map = {sym: q["ltp"] for sym, q in latest_quotes.items() if "ltp" in q}
+
+                    # Non-blocking trigger checking in worker thread
+                    executed_orders = await asyncio.to_thread(
+                        self._engine.check_and_execute_pending_orders, live_ltp_map
+                    )
 
                     # Broadcast to each client based on their subscriptions
                     dead_connections = []

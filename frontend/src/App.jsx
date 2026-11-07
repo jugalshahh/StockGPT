@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import {
   Wallet,
   TrendingUp,
@@ -9,18 +9,27 @@ import {
   ArrowDownRight,
   Layers,
   Activity,
-  ReceiptText
+  ReceiptText,
+  User as UserIcon,
+  LogOut,
+  Sparkles,
+  Bot
 } from 'lucide-react';
 import InteractiveChartStation from './components/InteractiveChartStation';
 import Watchlist from './components/Watchlist';
 import OrderModal from './components/OrderModal';
 import PositionsPanel from './components/PositionsPanel';
-import StrategyLab from './components/StrategyLab';
 import StockSearchAutocomplete from './components/StockSearchAutocomplete';
 import AuthModal from './components/AuthModal';
-import AICopilotDrawer from './components/AICopilotDrawer';
-import { User as UserIcon, LogOut, Sparkles, Bot } from 'lucide-react';
+import CriticalNewsMarquee from './components/CriticalNewsMarquee';
+import NewsDetailModal from './components/NewsDetailModal';
+import NewsScreenerStation from './components/NewsScreenerStation';
+import { Newspaper } from 'lucide-react';
 import { API_BASE_URL, WS_BASE_URL } from './config';
+
+// Lazy-load modal/drawer components to reduce initial bundle footprint
+const StrategyLab = lazy(() => import('./components/StrategyLab'));
+const AICopilotDrawer = lazy(() => import('./components/AICopilotDrawer'));
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(() => {
@@ -45,6 +54,9 @@ export default function App() {
   const [activeSymbol, setActiveSymbol] = useState('RELIANCE');
   const [isStrategyLabOpen, setIsStrategyLabOpen] = useState(false);
   const [isAICopilotOpen, setIsAICopilotOpen] = useState(false);
+  const [isNewsScreenerOpen, setIsNewsScreenerOpen] = useState(false);
+  const [selectedNewsArticle, setSelectedNewsArticle] = useState(null);
+  const [bottomActiveTab, setBottomActiveTab] = useState('positions');
   const [highlightRequest, setHighlightRequest] = useState(null);
   const [timeframe, setTimeframe] = useState('5m');
   const [candles, setCandles] = useState([]);
@@ -554,6 +566,15 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => setIsNewsScreenerOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-semibold shadow-md shadow-cyan-900/40 transition-all"
+            title="Open Real-Time Financial News, Global Macro & Corporate Watch"
+          >
+            <Newspaper size={14} />
+            <span className="hidden md:inline">News Screener</span>
+          </button>
+
+          <button
             onClick={handleResetPortfolio}
             title="Reset Portfolio"
             className="p-1.5 text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-lg transition-colors"
@@ -615,6 +636,12 @@ export default function App() {
           )}
         </div>
       </header>
+
+      {/* Top Critical Breaking News Marquee */}
+      <CriticalNewsMarquee
+        onSelectNews={(article) => setSelectedNewsArticle(article)}
+        onSelectSymbol={(sym) => setActiveSymbol(sym)}
+      />
 
       {/* Main Workspace */}
       <div className="flex-1 flex overflow-hidden">
@@ -719,17 +746,28 @@ export default function App() {
               highlightRequest={highlightRequest}
             />
 
-            {/* AI Copilot In-Chart Drawer (Points 1 & 3) */}
-            <AICopilotDrawer
-              symbol={activeSymbol}
-              timeframe={timeframe}
-              candles={candles}
-              isOpen={isAICopilotOpen}
-              onClose={() => setIsAICopilotOpen(false)}
-              onHighlightPattern={(pattern) => {
-                setHighlightRequest({ pattern, timestamp: Date.now() });
-              }}
-            />
+            {/* AI Copilot Resizable Floating Window */}
+            {isAICopilotOpen && (
+              <Suspense fallback={null}>
+                <AICopilotDrawer
+                  symbol={activeSymbol}
+                  timeframe={timeframe}
+                  candles={candles}
+                  isOpen={isAICopilotOpen}
+                  onClose={() => setIsAICopilotOpen(false)}
+                  onHighlightPattern={(pattern) => {
+                    setHighlightRequest({ pattern, timestamp: Date.now() });
+                  }}
+                  onDockToBottom={() => {
+                    setIsAICopilotOpen(false);
+                    setBottomActiveTab('copilot');
+                    if (bottomPanelHeight < 280) {
+                      setBottomPanelHeight(320);
+                    }
+                  }}
+                />
+              </Suspense>
+            )}
           </div>
 
           {/* Horizontal Drag Resize Bar between Chart & Positions (TradingView-style) */}
@@ -750,6 +788,14 @@ export default function App() {
               positions={livePositions}
               orders={orders}
               trades={trades}
+              activeTabOverride={bottomActiveTab}
+              onTabChange={(tab) => setBottomActiveTab(tab)}
+              symbol={activeSymbol}
+              timeframe={timeframe}
+              candles={candles}
+              onHighlightPattern={(pattern) => {
+                setHighlightRequest({ pattern, timestamp: Date.now() });
+              }}
               onOrderCancelled={() => {
                 fetchOrders();
                 fetchPortfolio();
@@ -816,11 +862,28 @@ export default function App() {
 
       {/* Strategy Backtesting Lab Modal */}
       {isStrategyLabOpen && (
-        <StrategyLab
-          activeSymbol={activeSymbol}
-          onClose={() => setIsStrategyLabOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <StrategyLab
+            activeSymbol={activeSymbol}
+            onClose={() => setIsStrategyLabOpen(false)}
+          />
+        </Suspense>
       )}
+
+      {/* Real-Time Financial News & Intelligence Screener Station */}
+      <NewsScreenerStation
+        isOpen={isNewsScreenerOpen}
+        onClose={() => setIsNewsScreenerOpen(false)}
+        onSelectSymbol={(sym) => setActiveSymbol(sym)}
+        onOpenArticleDetail={(article) => setSelectedNewsArticle(article)}
+      />
+
+      {/* Deep News Article Insight Modal */}
+      <NewsDetailModal
+        article={selectedNewsArticle}
+        onClose={() => setSelectedNewsArticle(null)}
+        onSelectSymbol={(sym) => setActiveSymbol(sym)}
+      />
     </div>
   );
 }

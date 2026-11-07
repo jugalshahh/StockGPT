@@ -24,12 +24,19 @@ from engine import PaperTradingEngine, OrderExecutionError
 from market_data import market_data
 from streamer import stream_manager
 from backtester import backtester
+from news_service import news_service
 
 app = FastAPI(title="Indian Market Paper Trading API", version="1.0.0")
 
+# Security optimization: Restrict CORS origins with fallback for local dev
+allowed_origins_env = os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+origins_list = [orig.strip() for orig in allowed_origins_env.split(",") if orig.strip()]
+if "*" not in origins_list:
+    origins_list.extend(["http://localhost:5173", "http://127.0.0.1:5173"])
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=origins_list if os.environ.get("ENV") == "production" else ["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -148,6 +155,140 @@ def get_market_status():
         "ist_time": ist_dt.strftime("%Y-%m-%d %H:%M:%S IST"),
         "trading_hours": "09:15 - 15:30 IST (Mon-Fri)"
     }
+
+# ==================== LIVE FINANCIAL NEWS & INTELLIGENCE ENDPOINTS ====================
+
+@app.get("/api/news/critical")
+def get_critical_news():
+    """Returns critical and high-impact breaking news (P0/P1) for floating marquee strip."""
+    try:
+        from unified_news_pipeline import unified_news_pipeline
+        articles = unified_news_pipeline.get_market_intelligence(limit=10)
+        # Select P0/P1 or high impact
+        critical = [a for a in articles if a.get("priority") in ["P0", "P1"] or a.get("impact") in ["CRITICAL", "HIGH"]]
+        return critical if critical else articles[:6]
+    except Exception:
+        return news_service.get_critical_breaking_news()
+
+@app.get("/api/news/india")
+def get_indian_news(
+    sector: Optional[str] = Query(None, description="Optional sector filter"),
+    priority: Optional[str] = Query(None, description="P0, P1, P2, P3"),
+    sentiment: Optional[str] = Query(None, description="BULLISH, BEARISH, NEUTRAL, MIXED")
+):
+    """Returns Market Intelligence: verified Indian stock market news with sector & sentiment tags."""
+    try:
+        from unified_news_pipeline import unified_news_pipeline
+        return unified_news_pipeline.get_market_intelligence(
+            sector=sector,
+            priority=priority,
+            sentiment=sentiment,
+            limit=45
+        )
+    except Exception as e:
+        logger.error(f"Error serving market intelligence: {e}")
+        return news_service.fetch_indian_market_news()
+
+@app.get("/api/news/global")
+def get_global_news():
+    """Returns Global Macro & Geopolitics: central banks, commodities, FX, and world markets."""
+    try:
+        from unified_news_pipeline import unified_news_pipeline
+        return unified_news_pipeline.get_global_macro(limit=40)
+    except Exception as e:
+        logger.error(f"Error serving global macro news: {e}")
+        return news_service.fetch_global_macro_news()
+
+@app.get("/api/news/feed")
+def get_live_news_feed(
+    category: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0)
+):
+    """Returns Live News Feed: continuous timeline sorted strictly by original publication timestamp."""
+    try:
+        from unified_news_pipeline import unified_news_pipeline
+        return unified_news_pipeline.get_live_news_feed(
+            category=category,
+            source=source,
+            limit=limit,
+            offset=offset
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/admin/news/audit")
+def get_admin_news_audit():
+    """Admin quality monitoring endpoint for connectors, deduplication, and quality metrics."""
+    try:
+        from unified_news_pipeline import unified_news_pipeline
+        return unified_news_pipeline.get_admin_audit_metrics()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/admin/news/sync")
+def trigger_news_sync():
+    """Manually triggers synchronization across all configured source connectors."""
+    try:
+        from unified_news_pipeline import unified_news_pipeline
+        res = unified_news_pipeline.sync_all_sources()
+        return res
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/earnings/upcoming")
+def get_upcoming_earnings():
+    """Returns verified upcoming earnings calendar & board meetings for Indian equities."""
+    return news_service.get_upcoming_earnings_calendar()
+
+@app.get("/api/admin/earnings/audit")
+def get_earnings_audit_metrics():
+    """Admin endpoint to monitor earnings pipeline data accuracy, provenance, and sync status."""
+    try:
+        from earnings_service import earnings_pipeline
+        return earnings_pipeline.get_audit_metrics()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/admin/earnings/sync")
+def trigger_earnings_sync():
+    """Manually triggers synchronization with official exchange event calendars."""
+    try:
+        from earnings_service import earnings_pipeline
+        count = earnings_pipeline.sync_earnings_events()
+        return {"status": "SUCCESS", "message": f"Synchronized {count} corporate events from NSE"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/ipo/tracker")
+def get_ipo_tracker(category: str = Query("ALL")):
+    """Returns active, upcoming, and closed/listed IPOs strictly from 2025 onwards."""
+    try:
+        from ipo_service import ipo_pipeline
+        return ipo_pipeline.get_structured_ipo_radar(filter_type=category)
+    except Exception as e:
+        return news_service.get_ipo_tracker_data()
+
+@app.get("/api/admin/ipo/audit")
+def get_admin_ipo_audit():
+    """Admin dashboard endpoint to monitor IPO dataset verification, source metrics, and lifecycle."""
+    try:
+        from ipo_service import ipo_pipeline
+        return ipo_pipeline.get_admin_ipo_audit()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/admin/ipo/sync")
+def trigger_ipo_sync():
+    """Manually triggers background sync across official exchange, SEBI filings, and live CMP feeds."""
+    try:
+        from ipo_service import ipo_pipeline
+        count = ipo_pipeline.sync_ipo_database()
+        ipo_pipeline.update_live_listed_cmps()
+        return {"status": "SUCCESS", "message": f"Successfully synchronized {count} Indian IPO records"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.websocket("/ws/market-data")
 async def websocket_market_data(websocket: WebSocket):

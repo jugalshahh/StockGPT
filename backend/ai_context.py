@@ -1,6 +1,22 @@
 import numpy as np
 import pandas as pd
 from typing import List, Dict, Any, Optional
+from datetime import datetime, timezone, timedelta
+
+# IST timezone helper
+IST = timezone(timedelta(hours=5, minutes=30))
+
+def format_timestamp_ist(ts: Any) -> str:
+    """Formats unix timestamp (seconds or ms) or string into a human-readable IST Date & Time."""
+    try:
+        ts_val = float(ts)
+        # If timestamp in milliseconds, convert to seconds
+        if ts_val > 1e11:
+            ts_val = ts_val / 1000.0
+        dt = datetime.fromtimestamp(ts_val, tz=IST)
+        return dt.strftime("%d %b %Y, %I:%M %p IST")
+    except Exception:
+        return str(ts)
 
 def calculate_ema(series: pd.Series, period: int) -> pd.Series:
     """Calculates Exponential Moving Average."""
@@ -80,20 +96,27 @@ def detect_chart_patterns_and_swings(candles: List[Dict[str, Any]]) -> Dict[str,
                     # Find neckline in between
                     inter_df = df.iloc[low1["index"]:low2["index"]+1]
                     neckline = float(inter_df['high'].max())
+                    start_t = low1["time"]
+                    end_t = int(df.loc[min(n-1, low2["index"] + 5), 'time'])
+                    start_str = format_timestamp_ist(start_t)
+                    end_str = format_timestamp_ist(end_t)
                     detected_patterns.append({
                         "name": "Double Bottom (W-Pattern)",
                         "type": "bullish_reversal",
                         "confidence": 0.82,
-                        "time_start": low1["time"],
-                        "time_end": int(df.loc[min(n-1, low2["index"] + 5), 'time']),
+                        "time_start": start_t,
+                        "time_end": end_t,
+                        "time_start_formatted": start_str,
+                        "time_end_formatted": end_str,
+                        "time_range_ist": f"Between {start_str} and {end_str}",
                         "price_level": round((low1["price"] + low2["price"]) / 2, 2),
                         "target_level": round(neckline + (neckline - low1["price"]), 2),
                         "neckline": round(neckline, 2),
                         "coordinates": [
-                            {"time": low1["time"], "price": low1["price"], "label": "Bottom 1"},
-                            {"time": low2["time"], "price": low2["price"], "label": "Bottom 2"}
+                            {"time": low1["time"], "price": low1["price"], "label": f"Bottom 1 ({format_timestamp_ist(low1['time'])})"},
+                            {"time": low2["time"], "price": low2["price"], "label": f"Bottom 2 ({format_timestamp_ist(low2['time'])})"}
                         ],
-                        "description": f"Double bottom established near ₹{low1['price']} with neckline at ₹{neckline:.2f}."
+                        "description": f"Double bottom established near ₹{low1['price']} with neckline at ₹{neckline:.2f} observed between {start_str} and {end_str}."
                     })
 
     # 3. Check Double Top in recent swing highs
@@ -107,20 +130,27 @@ def detect_chart_patterns_and_swings(candles: List[Dict[str, Any]]) -> Dict[str,
                 if price_diff_pct < 0.005:
                     inter_df = df.iloc[high1["index"]:high2["index"]+1]
                     neckline = float(inter_df['low'].min())
+                    start_t = high1["time"]
+                    end_t = int(df.loc[min(n-1, high2["index"] + 5), 'time'])
+                    start_str = format_timestamp_ist(start_t)
+                    end_str = format_timestamp_ist(end_t)
                     detected_patterns.append({
                         "name": "Double Top (M-Pattern)",
                         "type": "bearish_reversal",
                         "confidence": 0.80,
-                        "time_start": high1["time"],
-                        "time_end": int(df.loc[min(n-1, high2["index"] + 5), 'time']),
+                        "time_start": start_t,
+                        "time_end": end_t,
+                        "time_start_formatted": start_str,
+                        "time_end_formatted": end_str,
+                        "time_range_ist": f"Between {start_str} and {end_str}",
                         "price_level": round((high1["price"] + high2["price"]) / 2, 2),
                         "target_level": round(neckline - (high1["price"] - neckline), 2),
                         "neckline": round(neckline, 2),
                         "coordinates": [
-                            {"time": high1["time"], "price": high1["price"], "label": "Top 1"},
-                            {"time": high2["time"], "price": high2["price"], "label": "Top 2"}
+                            {"time": high1["time"], "price": high1["price"], "label": f"Top 1 ({format_timestamp_ist(high1['time'])})"},
+                            {"time": high2["time"], "price": high2["price"], "label": f"Top 2 ({format_timestamp_ist(high2['time'])})"}
                         ],
-                        "description": f"Double top resistance rejection around ₹{high1['price']} with neckline at ₹{neckline:.2f}."
+                        "description": f"Double top resistance rejection around ₹{high1['price']} with neckline at ₹{neckline:.2f} observed between {start_str} and {end_str}."
                     })
 
     # 4. Support and Resistance zones

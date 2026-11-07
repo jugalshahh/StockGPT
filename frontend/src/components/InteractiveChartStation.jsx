@@ -393,20 +393,27 @@ export default function InteractiveChartStation({
     setDragHandle(null);
   }, [symbol]);
 
-  // Persist drawings and trigger primitive repaint
+  // Persist drawings and trigger primitive repaint with debounced localStorage save
+  const saveTimeoutRef = useRef(null);
   const updateDrawings = useCallback((newDrawings, saveToHistory = true) => {
     if (saveToHistory) {
       setUndoStack((prev) => [...prev, drawingsRef.current]);
       setRedoStack([]);
     }
     setDrawings(newDrawings);
-    try {
-      localStorage.setItem(`drawings_${symbol}`, JSON.stringify(newDrawings));
-    } catch (e) {}
+    
+    // Debounce disk I/O to avoid synchronous serialization during rapid drawing
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = setTimeout(() => {
+      try {
+        localStorage.setItem(`drawings_${symbol}`, JSON.stringify(newDrawings));
+      } catch (e) {}
+    }, 250);
+
     pluginRef.current?.requestUpdate();
   }, [symbol]);
 
-  // Handle external AI Pattern Highlight requests (Points 1 & 3)
+  // Handle external AI Pattern Highlight requests (temporary pulse / highlight)
   useEffect(() => {
     if (!highlightRequest || !chartRef.current || !candleSeriesRef.current) return;
     try {
@@ -437,30 +444,42 @@ export default function InteractiveChartStation({
       const p1_price = pattern.price_level || allCandles[startIdx]?.low || 1000;
       const p2_price = pattern.neckline || pattern.target_level || (p1_price * 1.01);
 
-      // Create a highlight rectangle drawing
+      const patternHighlightId = `ai_temp_highlight_${Date.now()}`;
+
+      // Create a temporary highlight rectangle drawing with prominent neon border and glowing fill
       const highlightBox = {
-        id: `ai_pattern_${Date.now()}`,
+        id: patternHighlightId,
         type: 'rectangle',
         p1: { logical: startIdx, price: p1_price },
         p2: { logical: Math.max(startIdx + 2, endIdx), price: p2_price },
         color: pattern.type?.includes('bullish') ? '#10b981' : '#f43f5e',
-        fillColor: pattern.type?.includes('bullish') ? 'rgba(16, 185, 129, 0.2)' : 'rgba(244, 63, 94, 0.2)',
-        label: pattern.name || 'AI Detected Pattern'
+        fillColor: pattern.type?.includes('bullish') ? 'rgba(16, 185, 129, 0.35)' : 'rgba(244, 63, 94, 0.35)',
+        label: `✨ ${pattern.name || 'AI Pattern'}`
       };
 
-      setDrawings((prev) => {
-        const updated = [...prev, highlightBox];
-        try {
-          localStorage.setItem(`drawings_${symbol}`, JSON.stringify(updated));
-        } catch (e) {}
-        return updated;
-      });
-
+      // Add temporary highlight to drawings without saving it permanently to localStorage
+      setDrawings((prev) => [...prev, highlightBox]);
       setSelectedId(highlightBox.id);
 
-      // Scroll chart view to focus on the pattern
-      timeScale.scrollToPosition(0, true);
+      // Scroll chart view and fit visible range to clearly display the pattern
+      try {
+        timeScale.setVisibleLogicalRange({
+          from: Math.max(0, startIdx - 5),
+          to: Math.min(allCandles.length - 1 + 5, endIdx + 10)
+        });
+      } catch (scrollErr) {
+        timeScale.scrollToPosition(0, true);
+      }
       pluginRef.current?.requestUpdate();
+
+      // Automatically remove the highlight after a small time (5 seconds) so chart stays clean
+      const timer = setTimeout(() => {
+        setDrawings((prev) => prev.filter((d) => d.id !== patternHighlightId));
+        setSelectedId((curr) => (curr === patternHighlightId ? null : curr));
+        pluginRef.current?.requestUpdate();
+      }, 5000);
+
+      return () => clearTimeout(timer);
     } catch (err) {
       console.error('Error applying AI highlight to chart:', err);
     }

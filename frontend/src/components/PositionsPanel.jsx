@@ -12,18 +12,31 @@ import {
   Calendar,
   DollarSign,
   TrendingUp,
-  TrendingDown
+  TrendingDown,
+  Sparkles
 } from 'lucide-react';
 import { API_BASE_URL } from '../config';
+import BottomAICopilotTab from './BottomAICopilotTab';
 
 export default function PositionsPanel({
   positions = [],
   orders = [],
   trades = [],
   onExitPosition,
-  onOrderCancelled
+  onOrderCancelled,
+  activeTabOverride,
+  onTabChange,
+  symbol,
+  timeframe,
+  candles,
+  onHighlightPattern
 }) {
-  const [activeTab, setActiveTab] = useState('positions'); // 'positions', 'orders', 'trades'
+  const [internalTab, setInternalTab] = useState('positions'); // 'positions', 'orders', 'trades', 'copilot'
+  const activeTab = activeTabOverride !== undefined ? activeTabOverride : internalTab;
+  const setActiveTab = (tab) => {
+    setInternalTab(tab);
+    if (onTabChange) onTabChange(tab);
+  };
   const [selectedTradeReport, setSelectedTradeReport] = useState(null);
   const [cancellingId, setCancellingId] = useState(null);
 
@@ -121,6 +134,17 @@ export default function PositionsPanel({
           >
             <FileText size={14} />
             Trade Book & Tax Ledger ({trades.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('copilot')}
+            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+              activeTab === 'copilot'
+                ? 'border-indigo-500 text-indigo-400 bg-indigo-500/10'
+                : 'border-transparent text-indigo-400/80 hover:text-indigo-300'
+            }`}
+          >
+            <Sparkles size={14} />
+            AI Copilot
           </button>
         </div>
 
@@ -329,6 +353,17 @@ export default function PositionsPanel({
                 </tbody>
               </table>
             )}
+          </div>
+        )}
+
+        {activeTab === 'copilot' && (
+          <div className="h-full">
+            <BottomAICopilotTab
+              symbol={symbol}
+              timeframe={timeframe}
+              candles={candles}
+              onHighlightPattern={onHighlightPattern}
+            />
           </div>
         )}
       </div>
