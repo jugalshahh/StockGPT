@@ -503,86 +503,101 @@ export default function App() {
           </div>
         </div>
 
-        {/* Portfolio Stats Widgets */}
-        <div className="flex items-center gap-5">
-          <div className="text-right">
-            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Cash Balance</div>
-            <div className="font-mono text-xs font-bold text-white">
-              ₹{livePortfolio.cash_balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        {/* Right Section: Portfolio Metrics + Action Controls + User Profile */}
+        <div className="flex items-center gap-3">
+          {/* Subtle Institutional Portfolio Metrics Strip */}
+          <div className="hidden sm:flex items-center bg-dark-900/90 border border-slate-800/80 rounded-lg px-3 py-1 gap-3.5 shadow-sm">
+            {/* Cash Balance */}
+            <div className="text-right">
+              <div className="text-[9px] text-slate-400 uppercase tracking-wider font-medium">Cash</div>
+              <div className="font-mono text-xs font-semibold text-slate-200">
+                ₹{livePortfolio.cash_balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+              </div>
             </div>
-          </div>
 
-          <div className="text-right hidden sm:block">
-            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Invested</div>
-            <div className="font-mono text-xs font-semibold text-slate-300">
-              ₹{livePortfolio.invested_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            {/* Invested */}
+            <div className="text-right hidden md:block">
+              <div className="text-[9px] text-slate-400 uppercase tracking-wider font-medium">Invested</div>
+              <div className="font-mono text-xs font-medium text-slate-400">
+                ₹{livePortfolio.invested_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+              </div>
             </div>
-          </div>
 
-          <div className="text-right">
-            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Portfolio (MTM)</div>
-            <div className="font-mono text-xs font-bold text-white">
-              ₹{livePortfolio.total_portfolio_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            {/* Portfolio MTM */}
+            <div className="text-right">
+              <div className="text-[9px] text-slate-400 uppercase tracking-wider font-medium">Portfolio</div>
+              <div className="font-mono text-xs font-semibold text-white">
+                ₹{livePortfolio.total_portfolio_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+              </div>
             </div>
-          </div>
 
-          <div className="text-right">
-            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Total PnL</div>
-            <div className={`font-mono text-xs font-bold flex items-center justify-end gap-0.5 ${
-              isProfit ? 'text-trade-green' : 'text-trade-red'
+            {/* Subtle Divider */}
+            <div className="h-5 w-px bg-slate-800" />
+
+            {/* Total PnL Badge - Sleek, subtle, high-contrast dark chip */}
+            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono font-semibold transition-all ${
+              isProfit
+                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-sm shadow-emerald-950/20'
+                : 'bg-rose-500/10 text-rose-400 border border-rose-500/20 shadow-sm shadow-rose-950/20'
             }`}>
-              {isProfit ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-              {isProfit ? '+' : ''}₹{livePortfolio.total_pnl.toFixed(2)}
+              {isProfit ? <TrendingUp size={13} className="text-emerald-400 shrink-0" /> : <TrendingDown size={13} className="text-rose-400 shrink-0" />}
+              <div className="flex items-center gap-1">
+                <span className="text-[10px] uppercase font-sans font-medium text-slate-400 mr-0.5">PnL</span>
+                <span>{isProfit ? '+' : ''}₹{livePortfolio.total_pnl.toFixed(2)}</span>
+                {livePortfolio.invested_value > 0 && (
+                  <span className="text-[10px] font-normal opacity-85 ml-0.5">
+                    ({isProfit ? '+' : ''}{((livePortfolio.total_pnl / livePortfolio.invested_value) * 100).toFixed(2)}%)
+                  </span>
+                )}
+              </div>
             </div>
+
+            {/* Reset Portfolio */}
+            <button
+              onClick={handleResetPortfolio}
+              title="Reset Portfolio Balance"
+              className="p-1 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded transition-colors"
+            >
+              <RefreshCw size={12} />
+            </button>
           </div>
 
-          <div className="text-right hidden md:block">
-            <div className="text-[10px] text-slate-400 uppercase tracking-wider font-medium">Taxes Paid</div>
-            <div className="font-mono text-xs font-semibold text-rose-300">
-              ₹{livePortfolio.total_charges_paid.toFixed(2)}
-            </div>
+          {/* Action Tools Cluster: AI Copilot, Strategy Lab, News Screener */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setIsAICopilotOpen((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                isAICopilotOpen
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/50 shadow-sm ring-1 ring-indigo-500/40 font-semibold'
+                  : 'bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-indigo-500/40'
+              }`}
+              title="Toggle AI Quantitative Copilot (Gemini)"
+            >
+              <Sparkles size={13} className={isAICopilotOpen ? 'text-indigo-400 animate-spin' : 'text-indigo-400'} />
+              <span className="font-sans">AI Copilot</span>
+            </button>
+
+            <button
+              onClick={() => setIsStrategyLabOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-sky-500/40 rounded-lg text-xs font-medium transition-all"
+              title="Open Strategy Backtesting Lab"
+            >
+              <Activity size={13} className="text-sky-400" />
+              <span className="hidden lg:inline">Strategy Lab</span>
+            </button>
+
+            <button
+              onClick={() => setIsNewsScreenerOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-cyan-500/40 rounded-lg text-xs font-medium transition-all relative group"
+              title="Open Real-Time Financial News, Global Macro & Corporate Watch"
+            >
+              <Newspaper size={13} className="text-cyan-400" />
+              <span className="hidden md:inline">News Screener</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400/80 animate-pulse ml-0.5" />
+            </button>
           </div>
 
-          <button
-            onClick={() => setIsAICopilotOpen((prev) => !prev)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md transition-all ${
-              isAICopilotOpen
-                ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-blue-900/60 ring-1 ring-blue-400'
-                : 'bg-dark-900 hover:bg-slate-800 text-blue-400 hover:text-blue-300 border border-blue-500/30'
-            }`}
-            title="Toggle AI Quantitative Copilot (Gemini)"
-          >
-            <Sparkles size={14} className={isAICopilotOpen ? 'animate-spin' : ''} />
-            <span className="font-sans">AI Copilot</span>
-          </button>
-
-          <button
-            onClick={() => setIsStrategyLabOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shadow-md shadow-blue-900/40 transition-all"
-            title="Open Strategy Backtesting Lab"
-          >
-            <Activity size={14} />
-            <span className="hidden lg:inline">Strategy Lab</span>
-          </button>
-
-          <button
-            onClick={() => setIsNewsScreenerOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-semibold shadow-md shadow-cyan-900/40 transition-all"
-            title="Open Real-Time Financial News, Global Macro & Corporate Watch"
-          >
-            <Newspaper size={14} />
-            <span className="hidden md:inline">News Screener</span>
-          </button>
-
-          <button
-            onClick={handleResetPortfolio}
-            title="Reset Portfolio"
-            className="p-1.5 text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-lg transition-colors"
-          >
-            <RefreshCw size={14} />
-          </button>
-
-          <div className="h-5 w-px bg-slate-800" />
+          <div className="h-5 w-px bg-slate-800 hidden sm:block" />
 
           {/* User Profile & Auth Trigger */}
           {currentUser ? (
