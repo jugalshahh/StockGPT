@@ -154,24 +154,42 @@ class EarningsDataPipeline:
         """
         Fetches live corporate board meetings directly from official NSE event calendar.
         Filters specifically for financial results declarations.
+        Includes proxy fallback for hosted cloud environments (e.g. Render/AWS/GCP).
         """
+        raw_data = None
+        # Attempt 1: Direct request to official NSE endpoint
         try:
-            resp = self._session.get(self.NSE_CALENDAR_URL, timeout=12)
+            resp = self._session.get(self.NSE_CALENDAR_URL, timeout=8)
             if resp.status_code == 200:
                 raw_data = resp.json()
-                results_events = []
-                for item in raw_data:
-                    purpose = str(item.get("purpose", "")).lower()
-                    desc = str(item.get("bm_desc", "")).lower()
-                    if "financial result" in purpose or "results" in purpose or "financial result" in desc:
-                        results_events.append(item)
-                logger.info(f"Retrieved {len(results_events)} financial results events from NSE")
-                return results_events
-            else:
-                logger.warning(f"NSE event calendar returned status {resp.status_code}")
         except Exception as e:
-            logger.error(f"Failed to fetch NSE event calendar: {e}")
-        return []
+            logger.warning(f"Direct NSE calendar request failed: {e}")
+
+        # Attempt 2: Resilient proxy reader for cloud/datacenter IPs blocked by NSE bot filter
+        if not raw_data:
+            try:
+                proxy_url = f"https://r.jina.ai/{self.NSE_CALENDAR_URL}"
+                p_resp = requests.get(proxy_url, timeout=10)
+                if p_resp.status_code == 200:
+                    text = p_resp.text
+                    s_idx = text.find('[')
+                    e_idx = text.rfind(']')
+                    if s_idx != -1 and e_idx != -1:
+                        raw_data = json.loads(text[s_idx:e_idx+1])
+            except Exception as e:
+                logger.error(f"NSE calendar proxy fallback failed: {e}")
+
+        if not raw_data or not isinstance(raw_data, list):
+            return []
+
+        results_events = []
+        for item in raw_data:
+            purpose = str(item.get("purpose", "")).lower()
+            desc = str(item.get("bm_desc", "")).lower()
+            if "financial result" in purpose or "results" in purpose or "financial result" in desc:
+                results_events.append(item)
+        logger.info(f"Retrieved {len(results_events)} financial results events from NSE")
+        return results_events
 
     def sync_earnings_events(self) -> int:
         """
