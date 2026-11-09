@@ -349,67 +349,76 @@ class EarningsDataPipeline:
                 "verification_status": estimate.verification_status.value
             }
 
-        # Otherwise query genuine financial data using yfinance for Indian ticker
+        # Otherwise query genuine financial data
         sector = "Diversified"
         industry = None
         rev_growth = None
         forward_eps = None
         trailing_eps = None
         consensus_status = VerificationStatus.UNAVAILABLE
-        source_provider = "Official Exchange / Yahoo Finance"
+        source_provider = "Official Exchange"
 
-        if clean_sym in self.STANDARD_SECTOR_MAP:
+        # Check existing metadata table first
+        if meta and meta.sector:
+            sector = meta.sector
+            industry = meta.industry
+        elif clean_sym in self.STANDARD_SECTOR_MAP:
             _, sector, industry = self.STANDARD_SECTOR_MAP[clean_sym]
 
-        try:
-            ticker = yf.Ticker(f"{clean_sym}.NS")
-            info = ticker.info or {}
+        # Only query remote yfinance for major benchmark equities to avoid blocking web requests
+        if clean_sym in self.STANDARD_SECTOR_MAP:
+            try:
+                ticker = yf.Ticker(f"{clean_sym}.NS")
+                info = ticker.info or {}
 
-            sector = info.get("sector", sector)
-            industry = info.get("industry", industry)
+                sector = info.get("sector", sector)
+                industry = info.get("industry", industry)
 
-            raw_rev_growth = info.get("revenueGrowth")
-            if raw_rev_growth is not None:
-                rev_growth = round(float(raw_rev_growth) * 100.0, 1)
+                raw_rev_growth = info.get("revenueGrowth")
+                if raw_rev_growth is not None:
+                    rev_growth = round(float(raw_rev_growth) * 100.0, 1)
 
-            forward_eps = info.get("forwardEps")
-            trailing_eps = info.get("trailingEps")
+                forward_eps = info.get("forwardEps")
+                trailing_eps = info.get("trailingEps")
 
-            # Check official consensus calendar
-            cal = ticker.calendar
-            if isinstance(cal, dict):
-                eps_avg = cal.get("Earnings Average")
-                if eps_avg is not None:
-                    forward_eps = round(float(eps_avg), 2)
+                # Check official consensus calendar
+                cal = ticker.calendar
+                if isinstance(cal, dict):
+                    eps_avg = cal.get("Earnings Average")
+                    if eps_avg is not None:
+                        forward_eps = round(float(eps_avg), 2)
+                        consensus_status = VerificationStatus.SOURCED
+                elif forward_eps is not None:
                     consensus_status = VerificationStatus.SOURCED
+                source_provider = "Yahoo Finance Consensus"
+            except Exception as e:
+                logger.warning(f"Could not retrieve yfinance data for {clean_sym}: {e}")
 
-            # Persist in DB
+        # Persist in DB so subsequent calls are instant cache hits
+        try:
             with Session(engine) as session:
-                # Save metadata
                 existing_meta = session.exec(select(CompanyMetadata).where(CompanyMetadata.symbol == clean_sym)).first()
                 if not existing_meta:
                     session.add(CompanyMetadata(
                         symbol=clean_sym,
-                        company_name=info.get("longName", clean_sym),
+                        company_name=clean_sym,
                         sector=sector,
                         industry=industry
                     ))
-                else:
+                elif not existing_meta.sector or existing_meta.sector == "Diversified":
                     existing_meta.sector = sector
                     existing_meta.industry = industry
 
-                # Save actual metric
                 new_metric = FinancialMetric(
                     symbol=clean_sym,
                     quarter="Latest Reported",
                     revenue_growth_yoy=rev_growth,
                     eps=trailing_eps,
-                    source_name="Official Filings / Aggregator",
-                    verification_status=VerificationStatus.SOURCED
+                    source_name=source_provider,
+                    verification_status=consensus_status if consensus_status == VerificationStatus.SOURCED else VerificationStatus.UNAVAILABLE
                 )
                 session.add(new_metric)
 
-                # Save analyst estimate
                 new_est = EarningsAnalystEstimate(
                     symbol=clean_sym,
                     consensus_eps=forward_eps if consensus_status == VerificationStatus.SOURCED else None,
@@ -419,9 +428,8 @@ class EarningsDataPipeline:
                 )
                 session.add(new_est)
                 session.commit()
-
         except Exception as e:
-            logger.warning(f"Could not retrieve yfinance data for {clean_sym}: {e}")
+            logger.warning(f"Could not cache financial metrics for {clean_sym}: {e}")
 
         return {
             "sector": sector,
@@ -439,8 +447,8 @@ class EarningsDataPipeline:
         """
         # Ensure data is populated
         with Session(engine) as session:
-            count = session.exec(select(EarningsEvent)).all()
-            if not count:
+            has_events = session.exec(select(EarningsEvent)).first()
+            if not has_events:
                 self.sync_earnings_events()
 
         today = datetime.now(tz=IST).date()
