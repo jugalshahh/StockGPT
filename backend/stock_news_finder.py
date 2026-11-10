@@ -153,6 +153,30 @@ class StockNewsFinder:
             matchers.append((c, pattern, aliases_list))
         return matchers
 
+    def _build_matcher_for_single_company(self, c: CompanyMetadata) -> Tuple[re.Pattern, List[str]]:
+        """Pre-compiles word-boundary regex pattern for a single company."""
+        terms = set()
+        if len(c.symbol) >= 2:
+            terms.add(re.escape(c.symbol))
+        if c.bse_code:
+            terms.add(re.escape(c.bse_code))
+        if c.company_name and len(c.company_name) > 3:
+            short = re.sub(r'\s+(Limited|Ltd\.?|Corp\.?|Corporation)\b', '', c.company_name, flags=re.IGNORECASE).strip()
+            if len(short) > 3:
+                terms.add(re.escape(short))
+        if c.aliases:
+            for a in c.aliases.split(","):
+                a_clean = a.strip()
+                if len(a_clean) >= 2:
+                    terms.add(re.escape(a_clean))
+
+        if not terms:
+            terms.add(re.escape(c.symbol))
+
+        pattern = re.compile(rf'\b(?:{"|".join(terms)})\b', re.IGNORECASE)
+        aliases_list = [a.strip() for a in (c.aliases or "").split(",") if a.strip()]
+        return pattern, aliases_list
+
     def sync_entities_for_article(
         self,
         article: NewsArticle,
@@ -276,13 +300,7 @@ class StockNewsFinder:
 
         # Step 2: LEVEL 1 - EXACT STOCK NEWS
         with Session(engine) as session:
-            # First check if we need to sync entities if database is fresh
-            total_entities = session.exec(select(NewsArticleEntity)).first()
-            if not total_entities:
-                self.sync_all_database_entities()
-
             # Query exact entities with mention_type PRIMARY or SECONDARY
-            # Exclude COMPETITOR and INCIDENTAL mentions
             exact_query = (
                 select(NewsArticle, NewsArticleEntity)
                 .join(NewsArticleEntity, NewsArticle.article_id == NewsArticleEntity.article_id)
@@ -294,12 +312,38 @@ class StockNewsFinder:
                     NewsArticleEntity.mention_type.in_(["PRIMARY", "SECONDARY"])
                 )
             )
-
-            # Apply filters
             exact_query = self._apply_filters(exact_query, from_date, to_date, priority, sentiment)
             exact_query = exact_query.order_by(NewsArticle.published_at.desc())
-
             exact_pairs = session.exec(exact_query).all()
+
+            # If no entity records found, perform an instant targeted scan of articles for THIS specific company
+            if not exact_pairs:
+                pattern, aliases_list = self._build_matcher_for_single_company(company)
+                articles = session.exec(select(NewsArticle)).all()
+                for art in articles:
+                    if pattern.search(art.headline) or pattern.search(art.summary):
+                        mention_type, score = self.classify_company_mention(
+                            headline=art.headline,
+                            summary=art.summary,
+                            symbol=company.symbol,
+                            company_name=company.company_name,
+                            aliases=aliases_list
+                        )
+                        is_primary = (mention_type == "PRIMARY")
+                        ent = NewsArticleEntity(
+                            article_id=art.article_id,
+                            symbol=company.symbol,
+                            bse_code=company.bse_code,
+                            company_name=company.company_name,
+                            is_primary=is_primary,
+                            mention_type=mention_type,
+                            relevance_score=score
+                        )
+                        session.add(ent)
+                session.commit()
+
+                # Re-query exact pairs for this company
+                exact_pairs = session.exec(exact_query).all()
 
             if exact_pairs:
                 # Deduplicate by article_id

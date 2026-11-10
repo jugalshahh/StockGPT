@@ -264,10 +264,6 @@ def search_stock_news(
             priority=priority,
             sentiment=sentiment
         )
-        if "error" in res and res.get("result_type") == "NO_MATCH":
-            raise HTTPException(status_code=404, detail=res["error"])
-        if "error" in res and res.get("result_type") == "MAPPING_ERROR":
-            raise HTTPException(status_code=422, detail=res["error"])
         return res
     except HTTPException:
         raise
