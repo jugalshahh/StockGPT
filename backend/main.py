@@ -237,6 +237,57 @@ def trigger_news_sync():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.get("/api/news/stock-search")
+def search_stock_news(
+    symbol: str = Query(..., description="NSE symbol, BSE scrip code, company name, or verified alias"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    from_date: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    to_date: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    priority: Optional[str] = Query(None, description="P0, P1, P2, P3, or ALL"),
+    sentiment: Optional[str] = Query(None, description="BULLISH, BEARISH, NEUTRAL, MIXED, or ALL")
+):
+    """
+    Stock News Finder with Strict Relevance Hierarchy:
+    LEVEL 1: Exact company news (Primary or Secondary entity matches only).
+    LEVEL 2: Sector-related news (Fallback only if zero exact-stock articles exist).
+    LEVEL 3: No match ("No recent relevant news found for this stock or its sector.").
+    """
+    try:
+        from stock_news_finder import stock_news_finder
+        res = stock_news_finder.search_stock_news(
+            symbol_or_query=symbol,
+            page=page,
+            limit=limit,
+            from_date=from_date,
+            to_date=to_date,
+            priority=priority,
+            sentiment=sentiment
+        )
+        if "error" in res and res.get("result_type") == "NO_MATCH":
+            raise HTTPException(status_code=404, detail=res["error"])
+        if "error" in res and res.get("result_type") == "MAPPING_ERROR":
+            raise HTTPException(status_code=422, detail=res["error"])
+        return res
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/news/stock-autocomplete")
+def autocomplete_stock_news(
+    query: Optional[str] = Query("", description="Prefix or search query for symbol, BSE code, or company name"),
+    limit: int = Query(10, ge=1, le=30)
+):
+    """
+    Rapid company autocomplete for the Stock News Finder using existing company master database.
+    """
+    try:
+        from stock_master_service import stock_master_service
+        return stock_master_service.autocomplete(query=query or "", limit=limit)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/api/earnings/upcoming")
 def get_upcoming_earnings():
     """Returns verified upcoming earnings calendar & board meetings for Indian equities."""

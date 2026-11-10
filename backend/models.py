@@ -120,6 +120,8 @@ class CompanyMetadata(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     symbol: str = Field(index=True, unique=True)
     company_name: str
+    bse_code: Optional[str] = Field(default=None, index=True)
+    aliases: Optional[str] = Field(default=None)  # Comma-separated aliases
     series: Optional[str] = Field(default="EQ")
     isin: Optional[str] = Field(default=None)
     sector: Optional[str] = Field(default="Diversified")
@@ -386,6 +388,8 @@ class NewsArticleEntity(SQLModel, table=True):
     bse_code: Optional[str] = Field(default=None)
     company_name: str
     is_primary: bool = Field(default=True)
+    mention_type: str = Field(default="PRIMARY")  # PRIMARY, SECONDARY, COMPETITOR, INCIDENTAL, SECTOR
+    relevance_score: int = Field(default=80)  # 0 to 100
     created_at: datetime = Field(default_factory=get_utc_now)
 
 class NewsFetchLog(SQLModel, table=True):
@@ -420,15 +424,18 @@ def create_db_and_tables():
             pass
 
         # Perform lightweight migration for existing databases if columns don't exist
-        for col_def in [
-            ("password_hash", "TEXT"),
-            ("salt", "TEXT"),
-            ("is_guest", "BOOLEAN DEFAULT 0"),
-            ("starting_balance", "FLOAT DEFAULT 1000000.0")
+        for table, col_name, col_type in [
+            ("user", "password_hash", "TEXT"),
+            ("user", "salt", "TEXT"),
+            ("user", "is_guest", "BOOLEAN DEFAULT 0"),
+            ("user", "starting_balance", "FLOAT DEFAULT 1000000.0"),
+            ("companymetadata", "bse_code", "TEXT"),
+            ("companymetadata", "aliases", "TEXT"),
+            ("newsarticleentity", "mention_type", "TEXT DEFAULT 'PRIMARY'"),
+            ("newsarticleentity", "relevance_score", "INTEGER DEFAULT 80")
         ]:
-            col_name, col_type = col_def
             try:
-                conn.execute(text(f"ALTER TABLE user ADD COLUMN {col_name} {col_type}"))
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
                 conn.commit()
             except Exception:
                 pass  # column already exists

@@ -15,16 +15,29 @@ import {
   Clock,
   Layers,
   Zap,
-  CheckCircle2
+  CheckCircle2,
+  AlertCircle
 } from 'lucide-react';
 import { API_BASE_URL } from '../config';
 
 export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, onOpenArticleDetail }) {
-  const [activeTab, setActiveTab] = useState('india'); // 'india', 'global', 'feed', 'earnings'
+  const [activeTab, setActiveTab] = useState('india'); // 'india', 'global', 'feed', 'earnings', 'stock'
   const [indiaNews, setIndiaNews] = useState([]);
   const [globalNews, setGlobalNews] = useState([]);
   const [liveFeed, setLiveFeed] = useState([]);
   const [earnings, setEarnings] = useState([]);
+
+  // Stock News Finder states
+  const [stockSearchQuery, setStockSearchQuery] = useState('');
+  const [stockSuggestions, setStockSuggestions] = useState([]);
+  const [isStockSuggestionsOpen, setIsStockSuggestionsOpen] = useState(false);
+  const [selectedStockData, setSelectedStockData] = useState(null); // Stock search response payload
+  const [isStockNewsLoading, setIsStockNewsLoading] = useState(false);
+  const [stockNewsError, setStockNewsError] = useState(null);
+  const [stockDateFilter, setStockDateFilter] = useState('ALL'); // ALL, 24H, 7D, 30D
+  const [stockPriorityFilter, setStockPriorityFilter] = useState('ALL'); // ALL, P0, P1, P2
+  const [stockSentimentFilter, setStockSentimentFilter] = useState('ALL'); // ALL, BULLISH, BEARISH, NEUTRAL
+  const [stockPage, setStockPage] = useState(1);
 
   // Filters for Market Intelligence
   const [searchQuery, setSearchQuery] = useState('');
@@ -38,6 +51,68 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
 
   const [selectedEarningsEvent, setSelectedEarningsEvent] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+
+  const handleStockAutocomplete = async (text) => {
+    setStockSearchQuery(text);
+    if (!text || text.trim().length === 0) {
+      setStockSuggestions([]);
+      setIsStockSuggestionsOpen(false);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/news/stock-autocomplete?query=${encodeURIComponent(text)}&limit=8`);
+      if (res.ok) {
+        const data = await res.json();
+        setStockSuggestions(data);
+        setIsStockSuggestionsOpen(true);
+      }
+    } catch (e) {
+      console.error('Autocomplete error:', e);
+    }
+  };
+
+  const executeStockSearch = async (queryText, page = 1) => {
+    const q = queryText || stockSearchQuery;
+    if (!q || !q.trim()) return;
+    setIsStockNewsLoading(true);
+    setStockNewsError(null);
+    setIsStockSuggestionsOpen(false);
+    setActiveTab('stock');
+    setStockPage(page);
+
+    let fromDate = null;
+    const now = new Date();
+    if (stockDateFilter === '24H') {
+      const d = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+      fromDate = d.toISOString().split('T')[0];
+    } else if (stockDateFilter === '7D') {
+      const d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      fromDate = d.toISOString().split('T')[0];
+    } else if (stockDateFilter === '30D') {
+      const d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+      fromDate = d.toISOString().split('T')[0];
+    }
+
+    let url = `${API_BASE_URL}/api/news/stock-search?symbol=${encodeURIComponent(q.trim())}&page=${page}&limit=20`;
+    if (fromDate) url += `&from_date=${fromDate}`;
+    if (stockPriorityFilter !== 'ALL') url += `&priority=${stockPriorityFilter}`;
+    if (stockSentimentFilter !== 'ALL') url += `&sentiment=${stockSentimentFilter}`;
+
+    try {
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!res.ok) {
+        setStockNewsError(data.detail || data.error || 'Failed to search stock news');
+        setSelectedStockData(null);
+      } else {
+        setSelectedStockData(data);
+      }
+    } catch (e) {
+      setStockNewsError('Network error while searching stock news');
+    } finally {
+      setIsStockNewsLoading(false);
+    }
+  };
 
   const fetchAllData = async () => {
     setIsLoading(true);
@@ -217,21 +292,108 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
               <Calendar size={15} />
               <span>Earnings Watch ({earnings.length})</span>
             </button>
+
+            <button
+              onClick={() => setActiveTab('stock')}
+              className={`py-3 px-3.5 text-xs font-semibold flex items-center gap-2 border-b-2 transition-colors ${
+                activeTab === 'stock'
+                  ? 'border-cyan-500 text-cyan-400 bg-cyan-500/10'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Search size={15} className="text-cyan-400" />
+              <span>Stock News Finder</span>
+              {selectedStockData && selectedStockData.company && (
+                <span className="px-1.5 py-0.2 rounded text-[10px] bg-cyan-950 text-cyan-300 font-mono border border-cyan-800/60">
+                  {selectedStockData.company.symbol}
+                </span>
+              )}
+            </button>
           </div>
 
-          {/* Quick Search */}
-          {(activeTab === 'india' || activeTab === 'global') && (
-            <div className="relative w-64 hidden md:block">
-              <Search size={14} className="absolute left-2.5 top-2.5 text-slate-500" />
+          {/* Stock Search Input with Autocomplete Dropdown */}
+          <div className="relative w-72 md:w-80">
+            <div className="relative flex items-center">
+              <Search size={14} className="absolute left-2.5 text-slate-400 pointer-events-none" />
               <input
                 type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter by stock, keyword, sector..."
-                className="w-full bg-dark-900 border border-slate-700/80 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                value={stockSearchQuery}
+                onChange={(e) => handleStockAutocomplete(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    executeStockSearch(stockSearchQuery, 1);
+                  }
+                }}
+                onFocus={() => {
+                  if (stockSuggestions.length > 0) setIsStockSuggestionsOpen(true);
+                }}
+                placeholder="Search stock (e.g. TCS, 532540, Infosys)..."
+                className="w-full bg-dark-900 border border-slate-700/80 rounded-lg pl-8 pr-16 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 shadow-inner"
               />
+              {stockSearchQuery && (
+                <button
+                  onClick={() => {
+                    setStockSearchQuery('');
+                    setStockSuggestions([]);
+                    setIsStockSuggestionsOpen(false);
+                  }}
+                  className="absolute right-14 text-slate-500 hover:text-white p-0.5"
+                  title="Clear search"
+                >
+                  <X size={12} />
+                </button>
+              )}
+              <button
+                onClick={() => executeStockSearch(stockSearchQuery, 1)}
+                className="absolute right-1 px-2 py-0.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold transition-colors"
+              >
+                Search
+              </button>
             </div>
-          )}
+
+            {/* Autocomplete Dropdown Menu */}
+            {isStockSuggestionsOpen && stockSuggestions.length > 0 && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 bg-dark-900 border border-slate-700 rounded-xl shadow-2xl z-50 overflow-hidden divide-y divide-slate-800/80">
+                <div className="px-3 py-1.5 text-[10px] uppercase font-mono text-slate-400 bg-dark-950/80 flex items-center justify-between">
+                  <span>Matching Companies</span>
+                  <span>Select to search news</span>
+                </div>
+                <div className="max-h-60 overflow-y-auto">
+                  {stockSuggestions.map((sug) => (
+                    <button
+                      key={sug.symbol}
+                      onClick={() => {
+                        setStockSearchQuery(sug.symbol);
+                        executeStockSearch(sug.symbol, 1);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-800/90 flex items-center justify-between transition-colors group"
+                    >
+                      <div className="min-w-0 pr-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-xs font-bold text-white group-hover:text-cyan-400">
+                            {sug.symbol}
+                          </span>
+                          {sug.bse_code && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
+                              BSE: {sug.bse_code}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                          {sug.company_name}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950/60 text-cyan-300 border border-cyan-800/50">
+                          {sug.sector}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Content Tabs Area */}
@@ -620,6 +782,331 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+
+          {/* 5. Stock-Centric News Finder Tab */}
+          {activeTab === 'stock' && (
+            <div className="space-y-4">
+              {/* Error Alert if search failed */}
+              {stockNewsError && (
+                <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle size={16} className="text-rose-400 shrink-0" />
+                    <span>{stockNewsError}</span>
+                  </div>
+                  <button
+                    onClick={() => setStockNewsError(null)}
+                    className="text-rose-400 hover:text-white text-xs underline ml-2"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {/* Selected Company Header & Strict Priority Status Banner */}
+              {selectedStockData && selectedStockData.company ? (
+                <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-cyan-600/20 border border-cyan-500/40 flex items-center justify-center font-mono font-bold text-cyan-400 text-sm shadow-inner">
+                        {selectedStockData.company.symbol.substring(0, 3)}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="font-bold text-white text-base font-sans">
+                            {selectedStockData.company.company_name}
+                          </h3>
+                          <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-slate-800 text-cyan-400 border border-slate-700">
+                            NSE: {selectedStockData.company.symbol}
+                          </span>
+                          {selectedStockData.company.bse_code && (
+                            <span className="px-2 py-0.5 rounded text-[11px] font-mono font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                              BSE: {selectedStockData.company.bse_code}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 text-xs text-slate-400 mt-1">
+                          <span className="font-medium text-slate-300">{selectedStockData.company.sector}</span>
+                          {selectedStockData.company.industry && (
+                            <>
+                              <span>•</span>
+                              <span>{selectedStockData.company.industry}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Strict Result Priority Badge */}
+                    <div className="flex items-center gap-2">
+                      {selectedStockData.result_type === 'EXACT_STOCK' && (
+                        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold shadow-sm">
+                          <CheckCircle2 size={15} />
+                          <span>EXACT STOCK NEWS</span>
+                          <span className="ml-1 px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono">
+                            {selectedStockData.total_matches}
+                          </span>
+                        </div>
+                      )}
+
+                      {selectedStockData.result_type === 'SECTOR_FALLBACK' && (
+                        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-bold shadow-sm">
+                          <Layers size={15} />
+                          <span>SECTOR-RELATED NEWS</span>
+                          <span className="ml-1 px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono">
+                            {selectedStockData.total_matches}
+                          </span>
+                        </div>
+                      )}
+
+                      {selectedStockData.result_type === 'NO_MATCH' && (
+                        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 text-xs font-bold">
+                          <AlertCircle size={15} />
+                          <span>NO RELEVANT NEWS FOUND</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Fallback Notice Explanation if Sector Fallback is active */}
+                  {selectedStockData.fallback_status && (
+                    <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-300/90 flex items-start gap-2.5">
+                      <AlertCircle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-semibold text-amber-300">Level 2 Fallback Active: Sector-Wide Intelligence</div>
+                        <p className="mt-0.5 text-slate-300 leading-relaxed">
+                          Zero exact company-specific disclosures were found for <strong>{selectedStockData.company.symbol}</strong>. Displaying macro developments and regulatory trends for the <strong>{selectedStockData.company.sector}</strong> sector.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Search Filter Controls: Date, Priority, Sentiment */}
+                  <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    {/* Date Filters */}
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] text-slate-500 font-mono mr-1">Timeframe:</span>
+                      {[
+                        { id: 'ALL', label: 'All Time' },
+                        { id: '24H', label: '24 Hours' },
+                        { id: '7D', label: '7 Days' },
+                        { id: '30D', label: '30 Days' }
+                      ].map((tf) => (
+                        <button
+                          key={tf.id}
+                          onClick={() => {
+                            setStockDateFilter(tf.id);
+                            executeStockSearch(selectedStockData.company.symbol, 1);
+                          }}
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                            stockDateFilter === tf.id
+                              ? 'bg-cyan-600 text-white font-semibold'
+                              : 'bg-dark-800 text-slate-400 hover:text-white border border-slate-700'
+                          }`}
+                        >
+                          {tf.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Priority & Sentiment Filters */}
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] text-slate-500 font-mono mr-1">Priority:</span>
+                        {['ALL', 'P0', 'P1', 'P2'].map((p) => (
+                          <button
+                            key={p}
+                            onClick={() => {
+                              setStockPriorityFilter(p);
+                              executeStockSearch(selectedStockData.company.symbol, 1);
+                            }}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${
+                              stockPriorityFilter === p
+                                ? 'bg-rose-600 text-white'
+                                : 'bg-dark-800 text-slate-400 hover:text-white border border-slate-700'
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] text-slate-500 font-mono mr-1">Sentiment:</span>
+                        {['ALL', 'BULLISH', 'BEARISH', 'NEUTRAL'].map((s) => (
+                          <button
+                            key={s}
+                            onClick={() => {
+                              setStockSentimentFilter(s);
+                              executeStockSearch(selectedStockData.company.symbol, 1);
+                            }}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${
+                              stockSentimentFilter === s
+                                ? 'bg-cyan-600 text-white'
+                                : 'bg-dark-800 text-slate-400 hover:text-white border border-slate-700'
+                            }`}
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* Empty / Search Prompt State */
+                <div className="p-12 text-center rounded-2xl bg-slate-900/50 border border-slate-800/80 space-y-3">
+                  <div className="w-14 h-14 rounded-2xl bg-cyan-950/60 border border-cyan-800/60 mx-auto flex items-center justify-center text-cyan-400">
+                    <Search size={24} />
+                  </div>
+                  <h3 className="text-base font-bold text-white">Stock-Centric News Finder</h3>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                    Search any Indian equity by <strong>NSE symbol</strong>, <strong>BSE code</strong>, or <strong>company name</strong>. The system follows strict relevance hierarchy: exact stock news first, sector macro fallback second, or clean zero-match.
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-2">
+                    {['TCS', 'RELIANCE', 'HDFCBANK', 'ESDS', '532540'].map((ex) => (
+                      <button
+                        key={ex}
+                        onClick={() => {
+                          setStockSearchQuery(ex);
+                          executeStockSearch(ex, 1);
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-xs font-mono bg-dark-900 hover:bg-slate-800 text-cyan-400 hover:text-cyan-300 border border-slate-700 transition-colors"
+                      >
+                        {ex}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Articles Grid or Loading/Empty States */}
+              {isStockNewsLoading ? (
+                <div className="py-20 text-center space-y-3">
+                  <RefreshCw size={24} className="animate-spin text-cyan-400 mx-auto" />
+                  <div className="text-xs text-slate-400 font-mono">Running strict hierarchy relevance search...</div>
+                </div>
+              ) : selectedStockData && selectedStockData.articles && selectedStockData.articles.length > 0 ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {selectedStockData.articles.map((item) => (
+                      <div
+                        key={item.id}
+                        onClick={() => onOpenArticleDetail && onOpenArticleDetail(item)}
+                        className="p-4 rounded-xl bg-dark-900/90 border border-slate-800 hover:border-slate-700 transition-all flex flex-col justify-between group cursor-pointer shadow-sm hover:shadow-cyan-950/20"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-2">
+                            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                              {item.source}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {/* Mention Type Badge */}
+                              <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
+                                item.mention_type === 'PRIMARY'
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                                  : item.mention_type === 'SECONDARY'
+                                  ? 'bg-blue-500/10 text-blue-400 border border-blue-500/30'
+                                  : 'bg-amber-500/10 text-amber-400 border border-amber-500/30'
+                              }`}>
+                                {item.mention_type === 'PRIMARY' ? 'Primary' : item.mention_type === 'SECONDARY' ? 'Secondary' : 'Sector Macro'}
+                              </span>
+
+                              {/* Relevance Score */}
+                              {item.relevance_score && (
+                                <span className="text-[10px] font-mono text-slate-400">
+                                  {item.relevance_score}% Rel
+                                </span>
+                              )}
+
+                              {/* Priority */}
+                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                item.priority === 'P0' ? 'bg-rose-600 text-white' :
+                                item.priority === 'P1' ? 'bg-amber-600 text-white' : 'bg-slate-700 text-slate-300'
+                              }`}>
+                                {item.priority}
+                              </span>
+                            </div>
+                          </div>
+
+                          <h4 className="text-xs font-semibold text-white group-hover:text-cyan-300 transition-colors line-clamp-2 leading-relaxed">
+                            {item.title}
+                          </h4>
+
+                          <p className="text-[11px] text-slate-400 mt-1.5 line-clamp-2 leading-relaxed font-sans">
+                            {item.summary}
+                          </p>
+                        </div>
+
+                        <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
+                          <div className="flex items-center gap-1.5">
+                            <Clock size={12} className="text-slate-500" />
+                            <span>{item.published_at}</span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {item.sentiment && (
+                              <span className={`text-[10px] font-bold uppercase ${
+                                item.sentiment === 'BULLISH' ? 'text-emerald-400' :
+                                item.sentiment === 'BEARISH' ? 'text-rose-400' : 'text-slate-400'
+                              }`}>
+                                {item.sentiment}
+                              </span>
+                            )}
+                            <a
+                              href={item.link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="text-slate-400 hover:text-cyan-400 transition-colors p-1"
+                              title="Open original article"
+                            >
+                              <ExternalLink size={13} />
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Pagination Controls */}
+                  {selectedStockData.total_matches > selectedStockData.limit && (
+                    <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-900/60 border border-slate-800 text-xs font-mono">
+                      <button
+                        disabled={selectedStockData.page <= 1}
+                        onClick={() => executeStockSearch(selectedStockData.company.symbol, selectedStockData.page - 1)}
+                        className="px-3 py-1.5 rounded-lg bg-dark-900 border border-slate-700 text-slate-300 disabled:opacity-40 hover:text-white"
+                      >
+                        Previous
+                      </button>
+                      <span className="text-slate-400">
+                        Page {selectedStockData.page} of {Math.ceil(selectedStockData.total_matches / selectedStockData.limit)} ({selectedStockData.total_matches} total)
+                      </span>
+                      <button
+                        disabled={selectedStockData.page >= Math.ceil(selectedStockData.total_matches / selectedStockData.limit)}
+                        onClick={() => executeStockSearch(selectedStockData.company.symbol, selectedStockData.page + 1)}
+                        className="px-3 py-1.5 rounded-lg bg-dark-900 border border-slate-700 text-slate-300 disabled:opacity-40 hover:text-white"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : selectedStockData && selectedStockData.result_type === 'NO_MATCH' ? (
+                /* Strict Level 3 Zero Match State */
+                <div className="py-16 text-center rounded-2xl bg-slate-900/40 border border-slate-800 space-y-2">
+                  <div className="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center text-slate-400 mx-auto">
+                    <AlertCircle size={20} />
+                  </div>
+                  <div className="text-sm font-semibold text-slate-300">
+                    No recent relevant news found for this stock or its sector.
+                  </div>
+                  <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                    Neither exact company announcements nor sector-wide intelligence records exist in the current monitoring window.
+                  </p>
+                </div>
+              ) : null}
             </div>
           )}
         </div>

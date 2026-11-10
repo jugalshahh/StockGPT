@@ -349,7 +349,9 @@ class UnifiedNewsIntelligencePipeline:
                             article_id=art_id,
                             symbol=sym,
                             company_name=comp_name,
-                            is_primary=is_pri
+                            is_primary=is_pri,
+                            mention_type="PRIMARY" if is_pri else "SECONDARY",
+                            relevance_score=90 if is_pri else 70
                         ))
 
                 # Log fetch record
