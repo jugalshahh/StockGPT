@@ -788,6 +788,121 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
           {/* 5. Stock-Centric News Finder Tab */}
           {activeTab === 'stock' && (
             <div className="space-y-4">
+              {/* Prominent In-Tab Search Header */}
+              <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Search size={16} className="text-cyan-400" />
+                      <span>Stock News Finder</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800/60 font-mono">
+                        Strict Hierarchy
+                      </span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Priority 1: Exact Stock News ➔ Priority 2: Sector Macro Fallback ➔ Priority 3: Zero Match
+                    </p>
+                  </div>
+
+                  {/* Search Bar inside Tab */}
+                  <div className="relative w-full sm:w-80">
+                    <div className="relative flex items-center">
+                      <Search size={13} className="absolute left-2.5 text-slate-400 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={stockSearchQuery}
+                        onChange={(e) => handleStockAutocomplete(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            executeStockSearch(stockSearchQuery, 1);
+                          }
+                        }}
+                        placeholder="Enter NSE / BSE code / Company..."
+                        className="w-full bg-dark-950 border border-slate-700/80 rounded-lg pl-8 pr-16 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                      />
+                      {stockSearchQuery && (
+                        <button
+                          onClick={() => {
+                            setStockSearchQuery('');
+                            setStockSuggestions([]);
+                            setIsStockSuggestionsOpen(false);
+                          }}
+                          className="absolute right-14 text-slate-500 hover:text-white p-0.5"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                      <button
+                        onClick={() => executeStockSearch(stockSearchQuery, 1)}
+                        className="absolute right-1 px-2.5 py-0.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold transition-colors"
+                      >
+                        Search
+                      </button>
+                    </div>
+
+                    {/* Autocomplete Dropdown if open */}
+                    {isStockSuggestionsOpen && stockSuggestions.length > 0 && (
+                      <div className="absolute left-0 right-0 top-full mt-1.5 bg-dark-900 border border-slate-700 rounded-xl shadow-2xl z-50 overflow-hidden divide-y divide-slate-800/80">
+                        <div className="px-3 py-1.5 text-[10px] uppercase font-mono text-slate-400 bg-dark-950/80 flex items-center justify-between">
+                          <span>Suggestions</span>
+                          <span>Click to search</span>
+                        </div>
+                        <div className="max-h-56 overflow-y-auto">
+                          {stockSuggestions.map((sug) => (
+                            <button
+                              key={sug.symbol}
+                              onClick={() => {
+                                setStockSearchQuery(sug.symbol);
+                                executeStockSearch(sug.symbol, 1);
+                              }}
+                              className="w-full px-3 py-2 text-left hover:bg-slate-800/90 flex items-center justify-between transition-colors group"
+                            >
+                              <div className="min-w-0 pr-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono text-xs font-bold text-white group-hover:text-cyan-400">
+                                    {sug.symbol}
+                                  </span>
+                                  {sug.bse_code && (
+                                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
+                                      BSE: {sug.bse_code}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                                  {sug.company_name}
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950/60 text-cyan-300 border border-cyan-800/50">
+                                  {sug.sector}
+                                </span>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Popular Quick-Select Chips */}
+                <div className="flex items-center gap-1.5 pt-1 overflow-x-auto no-scrollbar text-xs">
+                  <span className="text-[10px] text-slate-500 font-mono shrink-0">Quick Search:</span>
+                  {['TCS', 'RELIANCE', 'HDFCBANK', 'ESDS', 'TATAMOTORS', '532540'].map((chip) => (
+                    <button
+                      key={chip}
+                      onClick={() => {
+                        setStockSearchQuery(chip);
+                        executeStockSearch(chip, 1);
+                      }}
+                      className="px-2 py-0.5 rounded text-[11px] font-mono bg-dark-950 hover:bg-cyan-950/50 text-cyan-400 hover:text-cyan-300 border border-slate-800 transition-colors shrink-0"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Error Alert if search failed */}
               {stockNewsError && (
                 <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between">
