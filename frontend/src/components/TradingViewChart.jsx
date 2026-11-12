@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createChart, CandlestickSeries, HistogramSeries, ColorType } from 'lightweight-charts';
 
-export default function TradingViewChart({ symbol, candles = [], currentTick = null, interval = '5m' }) {
+export default function TradingViewChart({ symbol, candles = [], currentTick = null, interval = '5m', isMarketOpen = true }) {
   const chartContainerRef = useRef(null);
   const chartInstanceRef = useRef(null);
   const candleSeriesRef = useRef(null);
@@ -140,6 +140,7 @@ export default function TradingViewChart({ symbol, candles = [], currentTick = n
 
   // Live Tick Update
   useEffect(() => {
+    if (!isMarketOpen) return;
     if (!currentTick || !candleSeriesRef.current || !candles || !candles.length) return;
     if (currentTick.symbol !== symbol) return;
 
@@ -159,7 +160,7 @@ export default function TradingViewChart({ symbol, candles = [], currentTick = n
     } catch (e) {
       // Ignore tick timing skew
     }
-  }, [currentTick, symbol, candles]);
+  }, [currentTick, symbol, candles, isMarketOpen]);
 
   if (chartError) {
     return (

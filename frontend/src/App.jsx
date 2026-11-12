@@ -310,6 +310,10 @@ export default function App() {
     fetchOrders();
     fetchTrades();
     fetchMarketStatus();
+
+    // Periodically sync market status so open/closed transitions reflect immediately
+    const statusInterval = setInterval(fetchMarketStatus, 15000);
+    return () => clearInterval(statusInterval);
   }, [currentUser]);
 
   useEffect(() => {
@@ -338,7 +342,17 @@ export default function App() {
       ws.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
-          if (payload.type === 'TICK' && payload.data) {
+          if (payload.type === 'MARKET_STATUS' && payload.data) {
+            setMarketStatus((prev) => ({
+              ...prev,
+              is_open: payload.data.is_open,
+              status: payload.data.status,
+            }));
+          } else if (payload.type === 'TICK' && payload.data) {
+            // When market is closed, freeze ticks to prevent chart drifting
+            if (marketStatus && marketStatus.is_open === false) {
+              return;
+            }
             const tick = payload.data;
             setTicks((prev) => ({
               ...prev,
@@ -489,12 +503,14 @@ export default function App() {
           {/* Market Status & Live IST Time Indicator */}
           <div className="flex items-center gap-2">
             <span
-              className={`w-2 h-2 rounded-full animate-pulse ${
-                marketStatus.is_open ? 'bg-emerald-500' : 'bg-amber-500'
+              className={`w-2 h-2 rounded-full ${
+                marketStatus.is_open ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'
               }`}
             />
-            <span className="text-xs font-mono font-medium text-slate-300">
-              {marketStatus.is_open ? 'NSE OPEN' : 'SIMULATOR ACTIVE'}
+            <span className={`text-xs font-mono font-semibold ${
+              marketStatus.is_open ? 'text-emerald-400' : 'text-rose-400'
+            }`}>
+              {marketStatus.is_open ? 'NSE OPEN' : 'MARKET CLOSED'}
             </span>
             <div className="flex items-center gap-1.5 bg-dark-900 border border-slate-700/80 px-2 py-0.5 rounded text-[11px] font-mono text-cyan-300">
               <Clock size={12} className="text-cyan-400" />
@@ -756,6 +772,7 @@ export default function App() {
               symbol={activeSymbol}
               candles={candles}
               currentTick={activeTick}
+              isMarketOpen={marketStatus.is_open}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
               highlightRequest={highlightRequest}

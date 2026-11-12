@@ -131,10 +131,11 @@ npm run build
 | **2026-11-10** | `d9aef69` | Implemented Stock-Centric News Finder with 3-tier strict relevance hierarchy, BSE codes, aliases, and autocomplete. |
 | **2026-11-10** | `739b13b` | Replaced full-database scan in `stock_news_finder.py` with targeted company matcher, fixing Render 504 proxy timeouts. |
 | **2026-11-10** | `334b69a` | Added dedicated in-tab search bar, quick chips (`TCS`, `RELIANCE`, `HDFCBANK`, `ESDS`, etc.), and refined empty/fallback states. |
-| **2026-11-10** | Current | Created dynamic documentation `PROJECT_FLOW.md` and committed to repository root. |
+| **2026-11-10** | Complete | Created dynamic documentation `PROJECT_FLOW.md` and committed to repository root. |
+| **2026-11-11** | Current | Disabled simulator completely outside market hours: froze charts, stopped websocket tick drifting, updated status badge from 'SIMULATOR ACTIVE' to 'MARKET CLOSED'. |
 
 ---
 
 ## 8. Current State & Where to Resume
-- **Current State**: Everything is working smoothly. All unit tests pass (`Ran 10 tests in 13.771s - OK`). Live deployment on Render (`https://stockgpt-wd1p.onrender.com`) is responding with HTTP 200 OK for stock searches and autocomplete.
+- **Current State**: Simulator is fully turned down when market is closed. When closed, backend does not drift prices or broadcast synthetic ticks, and frontend displays `MARKET CLOSED` with charts completely frozen to authentic closing levels. All 10 unit tests and 7 integration tests pass. Frontend builds cleanly.
 - **Rule for Future Sessions**: Before touching any code, read `PROJECT_FLOW.md`. After making any changes or removing features, log the update in Section 7 of `PROJECT_FLOW.md`.

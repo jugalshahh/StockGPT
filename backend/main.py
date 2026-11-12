@@ -152,6 +152,7 @@ def get_market_status():
     return {
         "exchange": "NSE",
         "is_open": is_open,
+        "status": "OPEN" if is_open else "CLOSED",
         "ist_time": ist_dt.strftime("%Y-%m-%d %H:%M:%S IST"),
         "trading_hours": "09:15 - 15:30 IST (Mon-Fri)"
     }

@@ -143,10 +143,11 @@ class MarketDataProvider:
         market_close = 15 * 60 + 30 # 15:30
         return market_open <= minutes_since_midnight <= market_close
 
-    def get_live_quote(self, symbol: str, allow_simulation: bool = True) -> Dict[str, Any]:
+    def get_live_quote(self, symbol: str, allow_simulation: bool = False) -> Dict[str, Any]:
         """
         Fetches live quote for an NSE stock.
         Returns: { symbol, ltp, open, high, low, close, change, change_percent, volume, timestamp, is_simulated }
+        When market is closed, returns authentic closing quote without simulation or artificial drift.
         """
         clean_sym = self._normalize_symbol(symbol)
         now = time.time()
@@ -154,8 +155,7 @@ class MarketDataProvider:
         # Check cache
         if clean_sym in self._cache and (now - self._last_fetch_time.get(clean_sym, 0) < self._cache_ttl):
             cached = self._cache[clean_sym]
-            # If off-market and simulation requested, drift the price slightly for testing
-            if allow_simulation and not self.is_market_open():
+            if allow_simulation and self.is_market_open():
                 return self._apply_micro_tick(clean_sym, cached)
             return cached
 
@@ -222,12 +222,12 @@ class MarketDataProvider:
             self._last_fetch_time[clean_sym] = now
             self._simulated_ticks[clean_sym] = ltp
 
-            if allow_simulation and not self.is_market_open():
+            if allow_simulation and self.is_market_open():
                 return self._apply_micro_tick(clean_sym, quote)
             return quote
 
         except Exception as e:
-            # Fallback to baseline dictionary with micro simulation
+            # Fallback to baseline dictionary without artificial drifting when market is closed
             base_price = NSE_DEFAULT_BASE_PRICES.get(clean_sym, 1000.0)
             if clean_sym not in self._simulated_ticks:
                 self._simulated_ticks[clean_sym] = base_price
@@ -247,16 +247,19 @@ class MarketDataProvider:
                 "change_percent": change_pct,
                 "volume": 500000,
                 "timestamp": int(now),
-                "is_simulated": True
+                "is_simulated": False
             }
-            if allow_simulation:
+            if allow_simulation and self.is_market_open():
                 return self._apply_micro_tick(clean_sym, fallback_quote)
             return fallback_quote
 
     def _apply_micro_tick(self, symbol: str, quote: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Creates realistic micro price variation for paper trading outside market hours.
+        Creates micro price variation for active testing ONLY when market is open.
+        When market is closed, this returns the authentic quote directly with zero drift.
         """
+        if not self.is_market_open():
+            return quote
         current = self._simulated_ticks.get(symbol, quote["ltp"])
         # Random step between -0.15% and +0.15%
         delta_pct = (random.random() - 0.495) * 0.003

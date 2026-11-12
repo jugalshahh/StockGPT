@@ -22,10 +22,21 @@ class MarketStreamManager:
         default_syms = {"RELIANCE", "TCS", "HDFCBANK", "INFY"}
         self.active_connections[websocket] = set(default_syms)
         
-        # Send initial quotes immediately upon connection
+        # Send initial quotes immediately upon connection (static snapshot)
         for sym in default_syms:
-            quote = market_data.get_live_quote(sym)
+            quote = market_data.get_live_quote(sym, allow_simulation=False)
             await websocket.send_json({"type": "TICK", "data": quote})
+
+        # Send market status immediately upon connection
+        is_open = market_data.is_market_open()
+        await websocket.send_json({
+            "type": "MARKET_STATUS",
+            "data": {
+                "is_open": is_open,
+                "status": "OPEN" if is_open else "CLOSED",
+                "message": "Market is open" if is_open else "Market is closed. Simulator inactive."
+            }
+        })
 
         if not self._running:
             self._running = True
@@ -58,13 +69,40 @@ class MarketStreamManager:
         return all_symbols
 
     async def _broadcast_loop(self):
-        """Broadcasts live ticks to connected clients every 1 second without blocking asyncio loop."""
+        """
+        Broadcasts live ticks to connected clients when market is open.
+        When market is closed, the simulator is completely turned down and no moving ticks are broadcast.
+        """
+        last_status_sent = 0.0
         while self._running:
             try:
+                now_ts = asyncio.get_event_loop().time()
+                if not market_data.is_market_open():
+                    # Market is closed: do not run simulator or broadcast moving ticks
+                    if now_ts - last_status_sent >= 10.0:
+                        dead_connections = []
+                        for ws in list(self.active_connections.keys()):
+                            try:
+                                await ws.send_json({
+                                    "type": "MARKET_STATUS",
+                                    "data": {
+                                        "is_open": False,
+                                        "status": "CLOSED",
+                                        "message": "Market is closed. Simulator inactive."
+                                    }
+                                })
+                            except Exception:
+                                dead_connections.append(ws)
+                        for dead_ws in dead_connections:
+                            self.disconnect(dead_ws)
+                        last_status_sent = now_ts
+                    await asyncio.sleep(2.0)
+                    continue
+
                 active_syms = list(self.get_all_active_symbols())
                 if active_syms:
-                    # Non-blocking parallel fetch of latest quotes using thread pool
-                    fetch_tasks = [asyncio.to_thread(market_data.get_live_quote, sym) for sym in active_syms]
+                    # Non-blocking parallel fetch of latest quotes using thread pool (no simulation drift)
+                    fetch_tasks = [asyncio.to_thread(market_data.get_live_quote, sym, False) for sym in active_syms]
                     quotes_list = await asyncio.gather(*fetch_tasks, return_exceptions=True)
 
                     latest_quotes = {}

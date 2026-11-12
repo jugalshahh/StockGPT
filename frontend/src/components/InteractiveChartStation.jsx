@@ -316,6 +316,7 @@ export default function InteractiveChartStation({
   symbol = 'RELIANCE',
   candles = [],
   currentTick = null,
+  isMarketOpen = true,
   timeframe = '5m',
   highlightRequest = null,
 }) {
@@ -824,8 +825,9 @@ export default function InteractiveChartStation({
   // 5. Live Tick Update & Synthetic Candle Boundary Aggregation
   // 5. Live Tick Update
   // In real-time during market hours, updates the active candlestick's high, low, close.
-  // Outside market hours, maintains the authentic historical chart without random drift.
+  // When market is closed, chart is completely frozen with zero artificial movement.
   useEffect(() => {
+    if (!isMarketOpen) return; // Strict market-closed check: do not move chart
     if (!currentTick || !candleSeriesRef.current || !candles.length) return;
     if (currentTick.symbol !== symbol) return;
 
@@ -845,7 +847,7 @@ export default function InteractiveChartStation({
       candleSeriesRef.current.update(updated);
       pluginRef.current?.requestUpdate();
     } catch (e) {}
-  }, [currentTick, symbol, candles]);
+  }, [currentTick, symbol, candles, isMarketOpen]);
 
   // ==================== INTERACTIVE MOUSE / DRAWING HANDLERS ====================
 
