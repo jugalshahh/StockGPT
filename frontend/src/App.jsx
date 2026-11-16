@@ -24,6 +24,7 @@ import AuthModal from './components/AuthModal';
 import CriticalNewsMarquee from './components/CriticalNewsMarquee';
 import NewsDetailModal from './components/NewsDetailModal';
 import NewsScreenerStation from './components/NewsScreenerStation';
+import ServerStatusBanner from './components/ServerStatusBanner';
 import { Newspaper } from 'lucide-react';
 import { API_BASE_URL, WS_BASE_URL } from './config';
 
@@ -321,22 +322,42 @@ export default function App() {
   }, [activeSymbol, timeframe]);
 
   // 2. WebSocket Real-Time Stream
+  // One persistent socket with exponential-backoff reconnect; subscriptions are updated in place.
+  const marketStatusRef = useRef(marketStatus);
+  marketStatusRef.current = marketStatus;
+  const subscribedSymbols = useMemo(() => {
+    const syms = new Set(watchlist.map((w) => w.symbol));
+    syms.add(activeSymbol);
+    (portfolio.positions || []).forEach((pos) => syms.add(pos.symbol));
+    return Array.from(syms).sort();
+  }, [watchlist, activeSymbol, portfolio.positions]);
+  const subscribedRef = useRef(subscribedSymbols);
+  subscribedRef.current = subscribedSymbols;
+  const subsKey = subscribedSymbols.join(',');
+  const lastSentSubsRef = useRef([]);
+  // Always call the latest fetchers (they close over the current user)
+  const refreshTradingRef = useRef(null);
+  refreshTradingRef.current = () => {
+    fetchPortfolio();
+    fetchOrders();
+    fetchTrades();
+  };
+
   useEffect(() => {
     let ws;
+    let disposed = false;
+    let retryTimer = null;
+    let attempts = 0;
+
     const connectWs = () => {
+      if (disposed) return;
       ws = new WebSocket(`${WS_BASE_URL}/ws/market-data`);
       wsRef.current = ws;
 
       ws.onopen = () => {
-        // Subscribe to current watchlist symbols, active symbol, and all open positions
-        const syms = watchlist.map((w) => w.symbol);
-        if (!syms.includes(activeSymbol)) syms.push(activeSymbol);
-        if (portfolio.positions && portfolio.positions.length) {
-          portfolio.positions.forEach((pos) => {
-            if (!syms.includes(pos.symbol)) syms.push(pos.symbol);
-          });
-        }
-        ws.send(JSON.stringify({ action: 'SUBSCRIBE', symbols: syms }));
+        attempts = 0;
+        lastSentSubsRef.current = subscribedRef.current;
+        ws.send(JSON.stringify({ action: 'SUBSCRIBE', symbols: subscribedRef.current }));
       };
 
       ws.onmessage = (event) => {
@@ -350,7 +371,7 @@ export default function App() {
             }));
           } else if (payload.type === 'TICK' && payload.data) {
             // When market is closed, freeze ticks to prevent chart drifting
-            if (marketStatus && marketStatus.is_open === false) {
+            if (marketStatusRef.current && marketStatusRef.current.is_open === false) {
               return;
             }
             const tick = payload.data;
@@ -360,9 +381,7 @@ export default function App() {
             }));
           } else if (payload.type === 'ORDERS_TRIGGERED') {
             // A bracket Stoploss or Target price was hit in the market and auto-executed!
-            fetchPortfolio();
-            fetchOrders();
-            fetchTrades();
+            refreshTradingRef.current?.();
           }
         } catch (err) {
           console.error('WebSocket parse error:', err);
@@ -370,16 +389,33 @@ export default function App() {
       };
 
       ws.onclose = () => {
-        setTimeout(connectWs, 3000); // Reconnect loop
+        if (disposed) return;
+        attempts += 1;
+        const delay = Math.min(30000, 1500 * 2 ** Math.min(attempts, 5));
+        retryTimer = setTimeout(connectWs, delay);
       };
     };
 
     connectWs();
 
     return () => {
+      disposed = true;
+      clearTimeout(retryTimer);
       if (ws) ws.close();
     };
-  }, [watchlist, activeSymbol, portfolio.positions]);
+  }, []);
+
+  // Keep the live socket's subscriptions in sync without reconnecting
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const prev = lastSentSubsRef.current;
+    const removed = prev.filter((s) => !subscribedSymbols.includes(s));
+    if (removed.length) ws.send(JSON.stringify({ action: 'UNSUBSCRIBE', symbols: removed }));
+    ws.send(JSON.stringify({ action: 'SUBSCRIBE', symbols: subscribedSymbols }));
+    lastSentSubsRef.current = subscribedSymbols;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subsKey]);
 
   // Active Symbol quote & tick
   const activeTick = ticks[activeSymbol] || watchlist.find((w) => w.symbol === activeSymbol) || {
@@ -486,6 +522,16 @@ export default function App() {
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-dark-900 select-none">
       {/* Top Navigation Bar */}
+      <ServerStatusBanner
+        onReady={() => {
+          fetchWatchlist();
+          fetchPortfolio();
+          fetchOrders();
+          fetchTrades();
+          fetchMarketStatus();
+          fetchCandles(activeSymbol, timeframe);
+        }}
+      />
       <header className="h-14 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">

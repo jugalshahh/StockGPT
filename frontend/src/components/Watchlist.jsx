@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search,
   Plus,
@@ -13,6 +13,7 @@ import {
   X
 } from 'lucide-react';
 import StockSearchAutocomplete from './StockSearchAutocomplete';
+import { API_BASE_URL } from '../config';
 
 const DEFAULT_WATCHLISTS = [
   {
@@ -210,6 +211,39 @@ export default function Watchlist({
     setDragOverIndex(null);
   };
 
+  // Last-known quotes (closing prices when the market is shut, or symbols the socket hasn't ticked yet)
+  const [fallbackQuotes, setFallbackQuotes] = useState({});
+  const backendQuotes = useMemo(() => {
+    const map = {};
+    (backendWatchlist || []).forEach((w) => { if (w && w.symbol && w.ltp) map[w.symbol] = w; });
+    return map;
+  }, [backendWatchlist]);
+
+  const symbolsKey = currentWatchlist.symbols.join(',');
+  useEffect(() => {
+    const missing = currentWatchlist.symbols.filter(
+      (sym) => !ticks[sym]?.ltp && !backendQuotes[sym] && !fallbackQuotes[sym]
+    );
+    if (!missing.length) return;
+    let cancelled = false;
+    Promise.all(
+      missing.slice(0, 25).map((sym) =>
+        fetch(`${API_BASE_URL}/api/market/quote/${encodeURIComponent(sym)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((q) => (q && q.ltp ? [sym, q] : null))
+          .catch(() => null)
+      )
+    ).then((results) => {
+      if (cancelled) return;
+      const found = Object.fromEntries(results.filter(Boolean));
+      if (Object.keys(found).length) setFallbackQuotes((prev) => ({ ...prev, ...found }));
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbolsKey, backendQuotes]);
+
+  const quoteFor = (sym) => (ticks[sym]?.ltp ? ticks[sym] : backendQuotes[sym] || fallbackQuotes[sym] || {});
+
   // Filter symbols by search term
   const filteredSymbols = currentWatchlist.symbols.filter((sym) =>
     sym.toLowerCase().includes(searchTerm.toLowerCase())
@@ -375,7 +409,7 @@ export default function Watchlist({
           </div>
         ) : (
           filteredSymbols.map((sym, index) => {
-            const tick = ticks[sym] || {};
+            const tick = quoteFor(sym);
             const ltp = tick.ltp;
             const change = tick.change;
             const changePct = tick.change_percent;

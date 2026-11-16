@@ -42,6 +42,16 @@ def calculate_vwap(df: pd.DataFrame) -> pd.Series:
     vwap = cum_vol_price / (cum_vol + 1e-10)
     return vwap
 
+def calculate_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    """Average True Range (Wilder smoothing) for volatility-aware levels."""
+    prev_close = df['close'].shift(1)
+    tr = pd.concat([
+        df['high'] - df['low'],
+        (df['high'] - prev_close).abs(),
+        (df['low'] - prev_close).abs()
+    ], axis=1).max(axis=1)
+    return tr.ewm(alpha=1/period, min_periods=1, adjust=False).mean()
+
 def detect_chart_patterns_and_swings(candles: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Detects swing highs, swing lows, support/resistance levels, 
@@ -156,8 +166,18 @@ def detect_chart_patterns_and_swings(candles: List[Dict[str, Any]]) -> Dict[str,
     # 4. Support and Resistance zones
     recent_swings = sorted(swing_highs + swing_lows, key=lambda x: x["time"], reverse=True)[:10]
     prices = [s["price"] for s in recent_swings]
-    supports = sorted([p for p in prices if p <= df.iloc[-1]['close']], reverse=True)[:3]
-    resistances = sorted([p for p in prices if p > df.iloc[-1]['close']])[:3]
+    last_close = float(df.iloc[-1]['close'])
+
+    def _dedupe(levels: List[float]) -> List[float]:
+        # Merge levels within 0.15% of each other so the same zone isn't listed twice
+        out: List[float] = []
+        for lv in levels:
+            if all(abs(lv - o) / o > 0.0015 for o in out):
+                out.append(lv)
+        return out
+
+    supports = _dedupe(sorted([p for p in prices if p <= last_close], reverse=True))[:3]
+    resistances = _dedupe(sorted([p for p in prices if p > last_close]))[:3]
 
     return {
         "patterns": detected_patterns,
@@ -180,8 +200,18 @@ def build_quantitative_market_snapshot(
         return {"symbol": symbol, "error": "No candle data available"}
 
     df = pd.DataFrame(candles)
+    required = ['time', 'open', 'high', 'low', 'close']
+    if any(c not in df.columns for c in required):
+        return {"symbol": symbol, "error": "Candle data is missing OHLC fields"}
+    if 'volume' not in df.columns:
+        df['volume'] = 0
     for col in ['open', 'high', 'low', 'close', 'volume']:
-        df[col] = df[col].astype(float)
+        df[col] = pd.to_numeric(df[col], errors='coerce')
+    df['volume'] = df['volume'].fillna(0)
+    df = df.dropna(subset=['open', 'high', 'low', 'close'])
+    df = df.drop_duplicates(subset='time', keep='last').sort_values('time').reset_index(drop=True)
+    if df.empty:
+        return {"symbol": symbol, "error": "No valid candle data available"}
 
     # Calculate indicators
     df['ema_9'] = calculate_ema(df['close'], 9)
@@ -218,14 +248,28 @@ def build_quantitative_market_snapshot(
         trend_bias = "NEUTRAL"
 
     # RSI condition
-    if rsi >= 70:
+    if pd.isna(rsi):
+        rsi = 50.0
+        rsi_condition = "Insufficient data for RSI (treated as neutral 50)"
+    elif rsi >= 70:
         rsi_condition = f"Overbought ({rsi:.1f}) - Potential mean-reversion or cooling off"
     elif rsi <= 30:
         rsi_condition = f"Oversold ({rsi:.1f}) - Potential relief bounce or deep weakness"
-    elif 50 <= rsi < 70:
+    elif 55 <= rsi < 70:
         rsi_condition = f"Bullish momentum ({rsi:.1f}) - Room for upward extension"
+    elif 45 <= rsi < 55:
+        rsi_condition = f"Neutral momentum ({rsi:.1f}) - No clear control"
     else:
         rsi_condition = f"Bearish momentum ({rsi:.1f}) - Seller control"
+
+    # RSI slope over last 5 bars (momentum acceleration / fading)
+    rsi_5_ago = df['rsi_14'].iloc[-6] if len(df) > 6 else rsi
+    rsi_slope = float(rsi - rsi_5_ago) if not pd.isna(rsi_5_ago) else 0.0
+
+    # Volatility
+    atr_series = calculate_atr(df, 14)
+    atr = float(atr_series.iloc[-1])
+    atr_pct = (atr / price) * 100 if price else 0.0
 
     # Volume status
     avg_vol_20 = df['volume'].tail(20).mean()
@@ -233,14 +277,33 @@ def build_quantitative_market_snapshot(
     vol_expansion = f"{vol_ratio:.1f}x of 20-period average volume"
 
     # Patterns & Key Levels
-    pattern_data = detect_chart_patterns_and_swings(candles)
+    pattern_data = detect_chart_patterns_and_swings(df[['time', 'open', 'high', 'low', 'close', 'volume']].to_dict('records'))
+
+    # Range context over the supplied window
+    range_high = float(df['high'].max())
+    range_low = float(df['low'].min())
+    range_pos_pct = ((price - range_low) / (range_high - range_low) * 100) if range_high > range_low else 50.0
+    window_change_pct = ((price - float(df['close'].iloc[0])) / float(df['close'].iloc[0]) * 100) if float(df['close'].iloc[0]) else 0.0
+
+    # Compact recent candle tape (most recent last) so the LLM can reason about price action
+    recent_tape = []
+    for _, row in df.tail(20).iterrows():
+        recent_tape.append({
+            "t": format_timestamp_ist(row['time']),
+            "o": round(float(row['open']), 2),
+            "h": round(float(row['high']), 2),
+            "l": round(float(row['low']), 2),
+            "c": round(float(row['close']), 2),
+            "v": int(row['volume'])
+        })
 
     # Macro Context (1h or 1d if provided)
     macro_summary = None
     if macro_candles and len(macro_candles) >= 15:
         mdf = pd.DataFrame(macro_candles)
-        for col in ['open', 'high', 'low', 'close', 'volume']:
-            mdf[col] = mdf[col].astype(float)
+        for col in ['open', 'high', 'low', 'close']:
+            mdf[col] = pd.to_numeric(mdf[col], errors='coerce')
+        mdf = mdf.dropna(subset=['close'])
         mdf['ema_21'] = calculate_ema(mdf['close'], 21)
         mdf['ema_50'] = calculate_ema(mdf['close'], 50)
         mdf['rsi_14'] = calculate_rsi(mdf['close'], 14)
@@ -262,7 +325,7 @@ def build_quantitative_market_snapshot(
         "open": round(float(latest['open']), 2),
         "high": round(float(latest['high']), 2),
         "low": round(float(latest['low']), 2),
-        "change_pct": round(float(((price - prev['close']) / prev['close']) * 100), 2),
+        "change_pct": round(float(((price - prev['close']) / prev['close']) * 100), 2) if prev['close'] else 0.0,
         "trend": {
             "bias": trend_bias,
             "status": trend_status,
@@ -272,7 +335,19 @@ def build_quantitative_market_snapshot(
         },
         "momentum": {
             "rsi_14": round(float(rsi), 2),
+            "rsi_change_last_5_bars": round(rsi_slope, 2),
             "condition": rsi_condition
+        },
+        "volatility": {
+            "atr_14": round(atr, 2),
+            "atr_pct_of_price": round(atr_pct, 2)
+        },
+        "range_context": {
+            "candles_analyzed": int(len(df)),
+            "window_high": round(range_high, 2),
+            "window_low": round(range_low, 2),
+            "position_in_range_pct": round(range_pos_pct, 1),
+            "window_change_pct": round(window_change_pct, 2)
         },
         "volume_and_vwap": {
             "vwap": round(float(vwap), 2),
@@ -284,5 +359,6 @@ def build_quantitative_market_snapshot(
             "nearest_resistances": pattern_data.get("resistances", [])
         },
         "detected_patterns": pattern_data.get("patterns", []),
-        "macro_multi_tf": macro_summary
+        "macro_multi_tf": macro_summary,
+        "recent_candles": recent_tape
     }

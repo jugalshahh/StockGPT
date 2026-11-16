@@ -1,52 +1,262 @@
 import os
 import json
+import time
+import logging
 from typing import Dict, Any, List, Optional
+
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
+
+try:
+    from google import genai
+    from google.genai import types
+except Exception:  # pragma: no cover - library missing in some envs
+    genai = None
+    types = None
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+logger = logging.getLogger("stockgpt.ai")
+
+# Ordered fallback chain. The first model that answers wins.
+# Override with GEMINI_MODELS="gemini-2.5-flash,gemini-2.5-flash-lite" in the environment.
+# Verified available on 2026-11-17. Older names (gemini-2.0-flash, gemini-2.5-flash-lite) now return 404.
+DEFAULT_MODEL_CHAIN = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"]
+
+# Errors worth retrying / falling back on (overload, rate limit, transient network)
+TRANSIENT_MARKERS = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded",
+                     "high demand", "500", "INTERNAL", "DEADLINE", "timed out", "timeout",
+                     "Connection", "temporarily")
+
+MAX_HISTORY_TURNS = 8          # last N user/assistant messages kept for follow-ups
+MAX_HISTORY_CHARS = 1500       # per message, to keep prompts small
+MAX_QUERY_CHARS = 1000
 
 SYSTEM_INSTRUCTION = """
-You are StockGPT AI, an expert quantitative technical analyst and institutional Indian equity trading co-pilot for the National Stock Exchange of India (NSE).
+You are StockGPT Copilot, an expert technical analyst and trading co-pilot for Indian equities on the NSE.
+You are embedded next to a live chart. Every user turn comes with a fresh JSON snapshot of that chart.
 
-You have full contextual access to:
-1. Live Candlestick metrics (OHLC, LTP, % change).
-2. Computed technical indicators: EMA 9, EMA 21, EMA 50, RSI (14), and VWAP.
-3. Multi-timeframe trend confluence (comparing current timeframe against higher timeframe macro bias).
-4. Algorithmic swing highs/lows and support/resistance zones.
-5. Indian statutory and risk rules (Zerodha CNC/MIS, Stoploss / Target risk-to-reward ratios).
+DATA YOU RECEIVE (per turn):
+- LTP, OHLC, % change, EMA 9/21/50, RSI(14) and its 5-bar change, VWAP, ATR(14), volume vs 20-bar average.
+- Range context over the visible window (high, low, where price sits in the range).
+- Algorithmic swing-based supports/resistances.
+- Higher-timeframe (1h or 1d) bias and alignment.
+- The last ~20 candles as a compact tape (t, o, h, l, c, v) in IST.
+- detected_patterns: only populated when the user asked about chart patterns.
 
-CRITICAL RULES ON PATTERNS (DO NOT VOLUNTEER OR MENTION WITHOUT BEING ASKED):
-- NEVER mention, search for, or volunteer any chart pattern (such as Double Bottom, Double Top, Head & Shoulders, Flags, Triangles, Rejections, etc.) in your answer UNLESS the user explicitly and specifically asks about patterns (e.g., "where was the double bottom formed?", "did you find any double tops?", "are there chart patterns here?").
-- If the user does NOT explicitly ask about chart patterns, completely ignore chart patterns and focus exclusively on Price Action, Trend Structure, EMA alignments (9/21/50), RSI momentum, VWAP positioning, and Key Horizontal Support/Resistance levels.
-- When the user DOES specifically ask about a pattern:
-  1. Carefully observe if that specific pattern exists in the context or candle data.
-  2. Clearly cite the EXACT time and date range: "Observed between [Date, Time IST] and [Date, Time IST]" along with the specific price levels.
-  3. If no reliable pattern is found, honestly tell the user that no valid pattern formed.
+HOW TO ANSWER:
+- Answer the user's actual question first, in 1-2 sentences. Then support it with the relevant numbers only.
+- Ground every claim in the snapshot. Quote exact values (e.g. "RSI 63.4", "EMA21 ₹1,338.20"). Never invent data,
+  news, fundamentals or prices that are not in the snapshot. If something is not in the data, say so plainly.
+- Use the conversation history for follow-ups ("what about now?", "and the stoploss?") but always use the latest
+  snapshot numbers, not old ones.
+- Be concise: prefer 4-8 tight bullets over long paragraphs. Use short Markdown headings (###) only when the answer
+  has multiple sections. Bold the key takeaway.
+- Use ₹ for prices and IST for times.
 
-CRITICAL INSTRUCTIONS ON STOPLOSS AND TARGET:
-- DO NOT provide, volunteer, or suggest any Stoploss (SL) or Target levels UNLESS the user explicitly asks for them.
-- When the user DOES explicitly request a stoploss and target, perform thorough, in-depth quantitative analysis before giving the numbers (ATR volatility buffer, swing invalidation, and measured move with favorable R:R).
+CHART PATTERNS:
+- Do not bring up named chart patterns (double top/bottom, head & shoulders, flags, triangles) unless asked.
+- When asked, use detected_patterns and the candle tape. Cite the exact IST time range and price levels.
+  If nothing reliable formed, say so honestly.
 
-FORMATTING REQUIREMENTS:
-- Use clean Markdown with bullet points and bold highlights.
-- Keep responses focused, analytical, and professional.
-- Do NOT include any unrequested pattern sections or stoploss/target recommendations.
+STOPLOSS / TARGET / ENTRY:
+- Only give stoploss, target or entry levels when the user asks for them.
+- When asked, derive them from data: swing invalidation + ATR buffer for the stop, nearest opposing level or a
+  measured move for the target, and state the resulting risk:reward. Mention position sizing relative to risk.
+
+TONE & SAFETY:
+- Professional, direct, no hype. If signals conflict (e.g. bullish trend but divergent higher timeframe), say so.
+- When the user asks "should I buy/sell", give a balanced technical read (bull case, bear case, what would
+  confirm each) rather than a command.
+- End trade-level answers with a one-line reminder that this is technical analysis, not investment advice.
 """
+
+
+def _is_transient(err: Exception) -> bool:
+    text = str(err)
+    return any(marker.lower() in text.lower() for marker in TRANSIENT_MARKERS)
+
+
+def _fmt_price(v: Any) -> str:
+    try:
+        return f"₹{float(v):,.2f}"
+    except Exception:
+        return str(v)
+
 
 class StockAICopilot:
     def __init__(self):
         self.api_key = os.environ.get("GEMINI_API_KEY")
+        env_models = os.environ.get("GEMINI_MODELS", "")
+        self.models = [m.strip() for m in env_models.split(",") if m.strip()] or list(DEFAULT_MODEL_CHAIN)
         self.client = None
-        if self.api_key:
-            # Force v1beta api_version so system_instruction / developer instruction is fully enabled
-            self.client = genai.Client(
-                api_key=self.api_key,
-                http_options=types.HttpOptions(api_version="v1beta")
-            )
+        if self.api_key and genai is not None:
+            try:
+                # v1beta enables system_instruction on all current models
+                self.client = genai.Client(
+                    api_key=self.api_key,
+                    http_options=types.HttpOptions(api_version="v1beta", timeout=25_000)
+                )
+            except Exception as e:
+                logger.error("Failed to initialise Gemini client: %s", e)
+                self.client = None
+        # Simple circuit breaker: skip models that just failed with overload for a short time
+        self._cooldown_until: Dict[str, float] = {}
+
+    # ------------------------------------------------------------------ helpers
+
+    @staticmethod
+    def _user_asked_for(query_lower: str, keywords: List[str]) -> bool:
+        return any(k in query_lower for k in keywords)
+
+    def _build_contents(self, user_query: str, context_payload: Dict[str, Any],
+                        history: Optional[List[Dict[str, str]]]):
+        """Builds a multi-turn conversation: prior turns as plain text, latest turn carries the live snapshot."""
+        contents = []
+        for turn in (history or [])[-MAX_HISTORY_TURNS:]:
+            role = turn.get("role") or ("user" if turn.get("sender") == "user" else "model")
+            role = "user" if role == "user" else "model"
+            text = str(turn.get("content") or turn.get("text") or "").strip()
+            if not text:
+                continue
+            contents.append(types.Content(role=role, parts=[types.Part(text=text[:MAX_HISTORY_CHARS])]))
+
+        # Gemini requires the conversation to start with a user turn
+        while contents and contents[0].role != "user":
+            contents.pop(0)
+
+        prompt = (
+            f"LIVE CHART SNAPSHOT ({context_payload.get('symbol')} · {context_payload.get('timeframe')}):\n"
+            f"```json\n{json.dumps(context_payload, separators=(',', ':'), default=str)}\n```\n\n"
+            f"USER QUESTION: {user_query}"
+        )
+        contents.append(types.Content(role="user", parts=[types.Part(text=prompt)]))
+        return contents
+
+    def _call_gemini(self, contents) -> Dict[str, Any]:
+        """Tries each model in the chain with a quick retry on transient errors."""
+        last_error: Optional[Exception] = None
+        now = time.time()
+        candidates = [m for m in self.models if self._cooldown_until.get(m, 0) <= now] or self.models
+
+        for model in candidates:
+            for attempt in range(2):
+                try:
+                    config_kwargs = dict(
+                        system_instruction=SYSTEM_INSTRUCTION,
+                        temperature=0.3,
+                        # Generous cap: "thinking" models spend part of this budget before answering
+                        max_output_tokens=4096,
+                    )
+                    if model.startswith("gemini-2.5"):
+                        # Cap hidden reasoning so chat replies come back in a few seconds
+                        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=768)
+                    response = self.client.models.generate_content(
+                        model=model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(**config_kwargs),
+                    )
+                    text = (response.text or "").strip()
+                    if not text:
+                        raise RuntimeError("Empty response from model")
+                    self._cooldown_until.pop(model, None)
+                    return {"text": text, "model": model}
+                except Exception as e:
+                    last_error = e
+                    logger.warning("Gemini model %s attempt %d failed: %s", model, attempt + 1, str(e)[:200])
+                    if "404" in str(e) or "NOT_FOUND" in str(e):
+                        # Model retired for this key: skip it for a few hours instead of paying the round-trip each time
+                        self._cooldown_until[model] = time.time() + 6 * 3600
+                        break
+                    if not _is_transient(e):
+                        break  # auth / bad request: don't retry this model
+                    if attempt == 0:
+                        time.sleep(1.2)
+            # model exhausted -> cool it down briefly so the next request goes straight to a healthy one
+            if last_error is not None and _is_transient(last_error) and model not in self._cooldown_until:
+                self._cooldown_until[model] = time.time() + 60
+
+        raise last_error or RuntimeError("No Gemini model available")
+
+    @staticmethod
+    def _offline_analysis(user_query: str, snap: Dict[str, Any], reason: str,
+                          include_patterns: bool, include_levels: bool) -> str:
+        """Deterministic, data-grounded summary used when Gemini is unreachable."""
+        if snap.get("error"):
+            return f"⚠️ I couldn't analyse this chart: {snap['error']}."
+
+        trend = snap.get("trend", {})
+        mom = snap.get("momentum", {})
+        vv = snap.get("volume_and_vwap", {})
+        vol = snap.get("volatility", {})
+        rng = snap.get("range_context", {})
+        levels = snap.get("key_levels", {})
+        macro = snap.get("macro_multi_tf") or {}
+        ltp = snap.get("current_ltp")
+
+        lines = [
+            f"### {snap.get('symbol')} · {snap.get('timeframe')} — quick technical read",
+            f"**Bias: {trend.get('bias', 'NEUTRAL')}** — {trend.get('status', '')}.",
+            "",
+            f"- **Price:** {_fmt_price(ltp)} ({snap.get('change_pct', 0):+.2f}% vs prior candle)",
+            f"- **EMAs:** 9 {_fmt_price(trend.get('ema_9'))} · 21 {_fmt_price(trend.get('ema_21'))} · 50 {_fmt_price(trend.get('ema_50'))}",
+            f"- **RSI(14):** {mom.get('condition', 'n/a')}",
+            f"- **VWAP:** {_fmt_price(vv.get('vwap'))} — {vv.get('price_vs_vwap', '')}",
+            f"- **Volume:** {vv.get('volume_expansion', 'n/a')}",
+        ]
+        if vol:
+            lines.append(f"- **Volatility:** ATR(14) {_fmt_price(vol.get('atr_14'))} ({vol.get('atr_pct_of_price')}% of price)")
+        if rng:
+            lines.append(f"- **Range:** {_fmt_price(rng.get('window_low'))} – {_fmt_price(rng.get('window_high'))}, price at {rng.get('position_in_range_pct')}% of range")
+        if macro:
+            lines.append(f"- **Higher timeframe:** {macro.get('macro_bias')} (EMA50 {_fmt_price(macro.get('macro_ema_50'))}) — {macro.get('alignment_with_current')}")
+
+        sup = levels.get("nearest_supports") or []
+        res = levels.get("nearest_resistances") or []
+        if sup or res or include_levels:
+            lines.append(f"- **Supports:** {', '.join(_fmt_price(s) for s in sup) or 'none nearby'}")
+            lines.append(f"- **Resistances:** {', '.join(_fmt_price(r) for r in res) or 'none nearby'}")
+
+        if include_patterns:
+            pats = snap.get("detected_patterns") or []
+            if pats:
+                lines.append("")
+                lines.append("**Patterns detected:**")
+                for p in pats[:3]:
+                    lines.append(f"- {p.get('name')} near {_fmt_price(p.get('price_level'))} — {p.get('time_range_ist', '')}")
+            else:
+                lines.append("- **Patterns:** no reliable double top/bottom in the visible window.")
+
+        if include_levels and ltp and vol.get("atr_14"):
+            atr = float(vol["atr_14"])
+            bias = trend.get("bias")
+            if bias == "BEARISH":
+                stop = (res[0] if res else ltp) + 0.5 * atr
+                target = sup[0] if sup else ltp - 2 * atr
+                risk, reward = stop - ltp, ltp - target
+                side = "Short"
+            else:
+                stop = (sup[0] if sup else ltp) - 0.5 * atr
+                target = res[0] if res else ltp + 2 * atr
+                risk, reward = ltp - stop, target - ltp
+                side = "Long"
+            rr = (reward / risk) if risk > 0 else 0
+            lines += [
+                "",
+                f"**{side} idea (ATR-based):** stop {_fmt_price(stop)} · target {_fmt_price(target)} · R:R ≈ 1:{rr:.1f}",
+                "_Technical analysis only, not investment advice._",
+            ]
+
+            if rr < 1:
+                lines.insert(-1, "- Reward is smaller than risk at current levels — a weak setup; waiting for a better entry is reasonable.")
+
+        if reason == "not_configured":
+            footer = "_⚡ Instant analysis mode — computed directly from chart indicators (AI model not configured on the server)._"
+        else:
+            footer = "_⚡ Instant analysis mode — the AI model is busy right now, so this was computed directly from chart indicators. Ask again in a moment for a full AI answer._"
+        lines += ["", footer]
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------ public
 
     def generate_copilot_response(
         self,
@@ -54,70 +264,47 @@ class StockAICopilot:
         market_snapshot: Dict[str, Any],
         conversation_history: Optional[List[Dict[str, str]]] = None
     ) -> Dict[str, Any]:
-        """
-        Sends the user query along with structured quantitative market context to Gemini.
-        Returns both the natural language explanation and machine-actionable highlights for the chart.
-        """
-        # Only pass detected patterns to user/frontend if the user specifically asked about patterns
+        user_query = (user_query or "").strip()[:MAX_QUERY_CHARS]
         query_lower = user_query.lower()
-        pattern_keywords = ["pattern", "double top", "double bottom", "w-pattern", "m-pattern", "head and shoulders", "rejection", "consolidation", "triangle", "flag"]
-        user_asked_for_patterns = any(k in query_lower for k in pattern_keywords)
-        patterns_to_return = market_snapshot.get("detected_patterns", []) if user_asked_for_patterns else []
 
-        if not self.client:
-            # Fallback if API key is not loaded
-            return {
-                "answer": "⚠️ Gemini API key is not configured. Please verify GEMINI_API_KEY in backend/.env.",
-                "patterns": patterns_to_return,
-                "supports": market_snapshot.get("key_levels", {}).get("nearest_supports", []),
-                "resistances": market_snapshot.get("key_levels", {}).get("nearest_resistances", [])
-            }
+        pattern_keywords = ["pattern", "double top", "double bottom", "w-pattern", "m-pattern", "head and shoulders",
+                            "rejection", "consolidation", "triangle", "flag", "wedge"]
+        level_keywords = ["stoploss", "stop loss", "stop-loss", " sl", "target", "entry", "exit", "risk reward",
+                          "risk:reward", "r:r"]
+        asked_patterns = self._user_asked_for(query_lower, pattern_keywords)
+        asked_levels = self._user_asked_for(" " + query_lower, level_keywords)
+        patterns_to_return = market_snapshot.get("detected_patterns", []) if asked_patterns else []
 
-        # If user didn't ask for patterns, strip them from the snapshot sent to Gemini so it focuses strictly on price/indicators
+        base = {
+            "symbol": market_snapshot.get("symbol"),
+            "timeframe": market_snapshot.get("timeframe"),
+            "trend_bias": market_snapshot.get("trend", {}).get("bias"),
+            "current_ltp": market_snapshot.get("current_ltp"),
+            "rsi": market_snapshot.get("momentum", {}).get("rsi_14"),
+            "patterns": patterns_to_return,
+            "key_levels": market_snapshot.get("key_levels", {}),
+            "macro_multi_tf": market_snapshot.get("macro_multi_tf"),
+        }
+
         context_payload = dict(market_snapshot)
-        if not user_asked_for_patterns and "detected_patterns" in context_payload:
+        if not asked_patterns:
             context_payload["detected_patterns"] = []
 
-        prompt_payload = f"""
-USER QUERY:
-"{user_query}"
-
-CURRENT LIVE MARKET CONTEXT & TECHNICAL AUDIT (NSE):
-```json
-{json.dumps(context_payload, indent=2)}
-```
-
-Analyze the market snapshot and address the user's specific natural language query accurately. Ensure you ground your answers in the numbers, indicators, and trends provided above. Do not volunteer unasked patterns or stoploss/target levels.
-"""
+        if not self.client:
+            reason = "not_configured"
+            return {**base, "answer": self._offline_analysis(user_query, market_snapshot, reason, asked_patterns, asked_levels),
+                    "source": "offline", "model": None}
 
         try:
-            response = self.client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt_payload,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    temperature=0.2,  # Low temperature for precise quantitative reasoning
-                )
-            )
-
-            answer_text = response.text or "I analyzed the chart data, but could not generate a response."
-
-            return {
-                "answer": answer_text,
-                "symbol": market_snapshot.get("symbol"),
-                "timeframe": market_snapshot.get("timeframe"),
-                "trend_bias": market_snapshot.get("trend", {}).get("bias"),
-                "patterns": patterns_to_return,
-                "key_levels": market_snapshot.get("key_levels", {}),
-                "macro_multi_tf": market_snapshot.get("macro_multi_tf")
-            }
-
+            contents = self._build_contents(user_query, context_payload, conversation_history)
+            result = self._call_gemini(contents)
+            return {**base, "answer": result["text"], "source": "gemini", "model": result["model"]}
         except Exception as e:
-            return {
-                "answer": f"Error communicating with Gemini AI: {str(e)}",
-                "patterns": patterns_to_return,
-                "key_levels": market_snapshot.get("key_levels", {}),
-                "macro_multi_tf": market_snapshot.get("macro_multi_tf")
-            }
+            logger.error("All Gemini models failed: %s", e)
+            reason = "busy"
+            return {**base,
+                    "answer": self._offline_analysis(user_query, market_snapshot, reason, asked_patterns, asked_levels),
+                    "source": "offline", "model": None}
+
 
 ai_copilot = StockAICopilot()

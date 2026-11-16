@@ -12,6 +12,7 @@ from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 import time
 import json
+import logging
 import hashlib
 import secrets
 from datetime import datetime, timezone
@@ -25,6 +26,8 @@ from market_data import market_data
 from streamer import stream_manager
 from backtester import backtester
 from news_service import news_service
+
+logger = logging.getLogger("stockgpt.api")
 
 app = FastAPI(title="Indian Market Paper Trading API", version="1.0.0")
 
@@ -74,6 +77,13 @@ def on_startup():
     create_db_and_tables()
     with Session(engine) as session:
         trading_engine.get_or_create_user(username="trader", initial_balance=1000000.0, session=session)
+    # Warm the news database in the background so the first visitor isn't blocked by ingestion
+    if os.environ.get("DISABLE_NEWS_REFRESH") != "1":
+        try:
+            from unified_news_pipeline import unified_news_pipeline
+            unified_news_pipeline.start_background_refresh(interval_seconds=600)
+        except Exception as e:
+            logger.error(f"Could not start background news refresh: {e}")
 
 def get_session():
     with Session(engine, expire_on_commit=False) as session:
@@ -769,29 +779,40 @@ def run_backtest_endpoint(req: RunBacktestRequest):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+class CopilotHistoryTurn(BaseModel):
+    role: str  # "user" | "assistant"
+    content: str
+
 class AICopilotQueryRequest(BaseModel):
     symbol: str
     timeframe: str = "15m"
     query: str
     visible_candles: Optional[List[Dict[str, Any]]] = None
+    history: Optional[List[CopilotHistoryTurn]] = None
 
 @app.post("/api/ai/copilot")
 def ai_copilot_endpoint(req: AICopilotQueryRequest):
+    if not req.query or not req.query.strip():
+        raise HTTPException(status_code=400, detail="Please type a question for the copilot.")
     try:
         from ai_context import build_quantitative_market_snapshot
         from ai_service import ai_copilot
 
-        # If frontend didn't pass candles, fetch them from market provider
+        # Prefer the exact candles the user is looking at; otherwise fetch from the market provider
         candles = req.visible_candles
         if not candles or len(candles) < 10:
             candles = market_data.get_historical_candles(req.symbol, interval=req.timeframe, period="5d")
+        if not candles:
+            raise HTTPException(status_code=404, detail=f"No chart data available for {req.symbol.upper()} right now.")
 
-        # Fetch higher timeframe macro candles for multi-timeframe confluence
-        macro_tf = "1h" if req.timeframe in ["1m", "5m", "15m"] else "1d"
+        # Higher timeframe confluence is a nice-to-have: never fail the request because of it
+        macro_tf = "1h" if req.timeframe in ["1m", "5m", "15m", "30m"] else "1d"
         macro_period = "1mo" if macro_tf == "1h" else "6mo"
-        macro_candles = market_data.get_historical_candles(req.symbol, interval=macro_tf, period=macro_period)
+        try:
+            macro_candles = market_data.get_historical_candles(req.symbol, interval=macro_tf, period=macro_period)
+        except Exception:
+            macro_candles = None
 
-        # Build comprehensive quantitative snapshot
         snapshot = build_quantitative_market_snapshot(
             symbol=req.symbol,
             timeframe=req.timeframe,
@@ -799,13 +820,22 @@ def ai_copilot_endpoint(req: AICopilotQueryRequest):
             macro_candles=macro_candles
         )
 
+        history = [t.model_dump() for t in (req.history or [])]
         response = ai_copilot.generate_copilot_response(
             user_query=req.query,
-            market_snapshot=snapshot
+            market_snapshot=snapshot,
+            conversation_history=history
         )
         return {"status": "SUCCESS", "data": response}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI Copilot Error: {str(e)}")
+
+@app.get("/api/health")
+def health_check():
+    """Ultra-light endpoint used by the frontend to wake the server and check liveness."""
+    return {"status": "ok", "time": int(time.time())}
 
 if __name__ == "__main__":
     import uvicorn

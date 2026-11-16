@@ -75,10 +75,20 @@ Accessible via top navigation **"News & Screener"**:
 
 ### B. Core Screener & AI Copilot
 - **Live Market Dashboard**: Real-time ticker prices, indices (NIFTY 50, SENSEX, BANK NIFTY).
-- **AI Copilot Drawer**: Natural language financial insights and technical analysis query interface.
+- **AI Copilot (floating `AICopilotDrawer.jsx` + docked `BottomAICopilotTab.jsx`)**: both share `hooks/useCopilotChat.js` and `components/copilot/CopilotChatView.jsx` / `CopilotMarkdown.jsx` (safe React Markdown, no innerHTML).
+  - Multi-turn memory: last 8 turns sent as `history` to `POST /api/ai/copilot`; chat persisted per symbol in `sessionStorage`.
+  - Backend `ai_service.py`: model fallback chain `gemini-2.5-flash → gemini-3.5-flash → gemini-flash-lite-latest → gemini-3.1-flash-lite` (override with env `GEMINI_MODELS`), retry on 503/429, 60s cooldown for overloaded models, 6h for 404/retired ones. If every model fails, returns a deterministic **Instant analysis** computed from indicators (`source: "offline"`) instead of a raw error.
+  - Snapshot (`ai_context.py`) now includes ATR(14), RSI 5-bar change, range position, deduped S/R levels and a 20-candle IST tape.
+  - UI: Enter to send / Shift+Enter newline, Stop, Retry, Copy, Clear, model badge, starter prompts, "server waking up" hint, Esc to close, full-screen on phones.
 - **Strategy Lab & Backtester**: Rule-based backtesting and algorithmic setups.
 
 ---
+
+### C. Reliability
+- `GET /api/health`: ultra-light liveness ping. `ServerStatusBanner.jsx` uses it to show a "waking up the server" banner on Render cold starts and refetches data once online.
+- News DB is warmed by a background thread on startup and refreshed every 10 min (`unified_news_pipeline.start_background_refresh`); disable with env `DISABLE_NEWS_REFRESH=1`.
+- Frontend keeps **one** persistent WebSocket with exponential backoff and updates subscriptions in place.
+- Watchlist falls back to last close prices when the market is closed.
 
 ## 4. Permanently Removed Features (DO NOT RE-ADD)
 - **IPO Section**: Removed entirely from both frontend and backend upon explicit user directive. Do not recreate IPO tables, IPO navigation tabs, or IPO endpoints.
@@ -132,10 +142,12 @@ npm run build
 | **2026-11-10** | `739b13b` | Replaced full-database scan in `stock_news_finder.py` with targeted company matcher, fixing Render 504 proxy timeouts. |
 | **2026-11-10** | `334b69a` | Added dedicated in-tab search bar, quick chips (`TCS`, `RELIANCE`, `HDFCBANK`, `ESDS`, etc.), and refined empty/fallback states. |
 | **2026-11-10** | Complete | Created dynamic documentation `PROJECT_FLOW.md` and committed to repository root. |
-| **2026-11-11** | Current | Disabled simulator completely outside market hours: froze charts, stopped websocket tick drifting, updated status badge from 'SIMULATOR ACTIVE' to 'MARKET CLOSED'. |
+| **2026-11-11** | Complete | Disabled simulator completely outside market hours: froze charts, stopped websocket tick drifting, updated status badge from 'SIMULATOR ACTIVE' to 'MARKET CLOSED'. |
+| **2026-11-17** | Current | AI Copilot overhaul: fixed production 503 "high demand" errors with model fallback + retry + instant offline analysis; chat memory; richer snapshot; faster replies (thinking budget cap); shared hook + safe Markdown renderer; Stop/Retry/Copy/Clear UX. Fixed undefined `logger` in main.py, slow first news request (background refresh + `.first()` checks), WebSocket connection leak/stale closures, watchlist `₹---` when market closed. Added `/api/health` + server wake-up banner. |
 
 ---
 
 ## 8. Current State & Where to Resume
-- **Current State**: Simulator is fully turned down when market is closed. When closed, backend does not drift prices or broadcast synthetic ticks, and frontend displays `MARKET CLOSED` with charts completely frozen to authentic closing levels. All 10 unit tests and 7 integration tests pass. Frontend builds cleanly.
+- **Current State (2026-11-17)**: Copilot answers reliably even when Gemini is overloaded. Known data issue: Yahoo returns 404 for `TATAMOTORS.NS` (Tata Motors demerged in 2025) — the default watchlist symbol should be updated.
+- **Previous State**: Simulator is fully turned down when market is closed. When closed, backend does not drift prices or broadcast synthetic ticks, and frontend displays `MARKET CLOSED` with charts completely frozen to authentic closing levels. All 10 unit tests and 7 integration tests pass. Frontend builds cleanly.
 - **Rule for Future Sessions**: Before touching any code, read `PROJECT_FLOW.md`. After making any changes or removing features, log the update in Section 7 of `PROJECT_FLOW.md`.

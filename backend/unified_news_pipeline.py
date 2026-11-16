@@ -3,6 +3,7 @@ import re
 import time
 import hashlib
 import logging
+import threading
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple
 from rapidfuzz import fuzz
@@ -64,6 +65,32 @@ class UnifiedNewsIntelligencePipeline:
 
     def __init__(self):
         self._last_full_sync: Optional[datetime] = None
+        self._sync_lock = threading.Lock()
+        self._refresher_started = False
+
+    def _ensure_data(self, session: Session, section: Optional[NewsSection] = None) -> None:
+        """Syncs only when the table (or section) is empty. Uses .first() instead of loading every row."""
+        q = select(NewsArticle.id)
+        if section is not None:
+            q = q.where(NewsArticle.section == section)
+        if session.exec(q.limit(1)).first() is None:
+            self.sync_all_sources()
+
+    def start_background_refresh(self, interval_seconds: int = 600) -> None:
+        """Warms the news DB right after startup and keeps it fresh, so user requests never block on ingestion."""
+        if self._refresher_started:
+            return
+        self._refresher_started = True
+
+        def _loop():
+            while True:
+                try:
+                    self.sync_all_sources()
+                except Exception as e:
+                    logger.error(f"Background news refresh failed: {e}")
+                time.sleep(interval_seconds)
+
+        threading.Thread(target=_loop, name="news-refresher", daemon=True).start()
 
     def _infer_sector(self, text: str) -> str:
         upper = text.upper()
@@ -204,6 +231,17 @@ class UnifiedNewsIntelligencePipeline:
         return found
 
     def sync_all_sources(self) -> Dict[str, Any]:
+        """Thread-safe entry point: concurrent callers wait for the in-flight sync instead of duplicating it."""
+        if not self._sync_lock.acquire(blocking=False):
+            # Another sync is running; wait for it to finish, then serve its results
+            with self._sync_lock:
+                return {"status": "SUCCESS", "message": "Joined in-flight sync"}
+        try:
+            return self._sync_all_sources_impl()
+        finally:
+            self._sync_lock.release()
+
+    def _sync_all_sources_impl(self) -> Dict[str, Any]:
         """
         Runs independent connectors, normalizes, applies multi-tier deduplication,
         scores priority, creates story clusters, and saves to database.
@@ -384,9 +422,7 @@ class UnifiedNewsIntelligencePipeline:
     ) -> List[Dict[str, Any]]:
         """Retrieves verified Indian Market Intelligence news with AI metadata."""
         with Session(engine) as session:
-            count = session.exec(select(NewsArticle).where(NewsArticle.section == NewsSection.MARKET_INTELLIGENCE)).all()
-            if not count:
-                self.sync_all_sources()
+            self._ensure_data(session, NewsSection.MARKET_INTELLIGENCE)
 
             query = select(NewsArticle).where(NewsArticle.section == NewsSection.MARKET_INTELLIGENCE)
             if sector and sector != "ALL":
@@ -402,9 +438,7 @@ class UnifiedNewsIntelligencePipeline:
     def get_global_macro(self, limit: int = 35) -> List[Dict[str, Any]]:
         """Retrieves Global Macro, Geopolitics, Commodities, and Central Bank stories."""
         with Session(engine) as session:
-            count = session.exec(select(NewsArticle).where(NewsArticle.section == NewsSection.GLOBAL_MACRO)).all()
-            if not count:
-                self.sync_all_sources()
+            self._ensure_data(session, NewsSection.GLOBAL_MACRO)
 
             articles = session.exec(
                 select(NewsArticle)
@@ -427,9 +461,7 @@ class UnifiedNewsIntelligencePipeline:
         by original publication timestamp (newest first).
         """
         with Session(engine) as session:
-            count = session.exec(select(NewsArticle)).all()
-            if not count:
-                self.sync_all_sources()
+            self._ensure_data(session)
 
             query = select(NewsArticle)
             if category and category != "ALL":
