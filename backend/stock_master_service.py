@@ -392,6 +392,34 @@ class StockMasterService:
         self._initialized = True
         logger.info(f"Synchronized curated company master metadata for {len(CURATED_COMPANY_MASTER)} companies.")
 
+    def seed_from_nse_listing(self) -> int:
+        """Adds every NSE-listed equity from nse_symbols.csv that the company master is missing (a fresh
+        database otherwise only knows the Nifty 500). Idempotent and cheap: one query + one bulk insert."""
+        import csv
+        import os
+        path = os.path.join(os.path.dirname(__file__), "nse_symbols.csv")
+        if not os.path.exists(path):
+            return 0
+        with Session(engine) as session:
+            existing = set(session.exec(select(CompanyMetadata.symbol)).all())
+            new_rows = []
+            with open(path, encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    r = {(k or "").strip(): (v or "").strip() for k, v in r.items()}
+                    sym = r.get("SYMBOL", "").upper()
+                    if not sym or sym in existing:
+                        continue
+                    existing.add(sym)
+                    new_rows.append(CompanyMetadata(symbol=sym, company_name=r.get("NAME OF COMPANY") or sym,
+                                                    series=r.get("SERIES") or "EQ", isin=r.get("ISIN NUMBER") or None,
+                                                    sector="Diversified", market_cap_category="Listed Equity"))
+            if new_rows:
+                session.add_all(new_rows)
+                session.commit()
+        if new_rows:
+            logger.info(f"Seeded {len(new_rows)} NSE-listed companies into the company master.")
+        return len(new_rows)
+
     def resolve_company(self, query: str) -> Optional[CompanyMetadata]:
         """
         Resolves query to exact CompanyMetadata.

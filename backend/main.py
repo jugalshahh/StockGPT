@@ -64,12 +64,23 @@ def on_startup():
             unified_news_pipeline.start_background_refresh(interval_seconds=600)
         except Exception as e:
             logger.error(f"Could not start background news refresh: {e}")
-    # Build the Copilot's local knowledge base in the background (first question is then instant)
-    try:
-        from rag import local_rag
-        local_rag.warm_up_async()
-    except Exception as e:
-        logger.error(f"Could not warm up Copilot RAG: {e}")
+    # Background: make sure the company master has every NSE listing (a fresh Postgres only gets the Nifty 500),
+    # then build the Copilot's local knowledge base so the first question is instant
+    def _seed_then_warm():
+        try:
+            from stock_master_service import stock_master_service
+            if stock_master_service.seed_from_nse_listing():
+                from news_intel import entity_index
+                entity_index.invalidate()
+        except Exception as e:
+            logger.error(f"Company master seeding failed: {e}")
+        try:
+            from rag import local_rag
+            local_rag.warm_up_async()
+        except Exception as e:
+            logger.error(f"Could not warm up Copilot RAG: {e}")
+    import threading
+    threading.Thread(target=_seed_then_warm, name="startup-seed", daemon=True).start()
 
 # ==================== MARKET DATA ENDPOINTS ====================
 
