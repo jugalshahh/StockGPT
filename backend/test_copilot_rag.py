@@ -120,5 +120,83 @@ class RetrieverTest(unittest.TestCase):
         self.assertFalse([d for d in r["docs"] if d.kind in ("help", "concept", "news")])
 
 
+class PeriodTest(unittest.TestCase):
+    def setUp(self):
+        from rag.periods import IST
+        self.now = datetime(2026, 11, 17, 19, 30, tzinfo=IST)  # a Tuesday
+
+    def p(self, text, future=False):
+        from rag.periods import parse_period
+        r = parse_period(text, now=self.now, future=future)
+        return (r[0].strftime("%Y-%m-%d"), r[1].strftime("%Y-%m-%d"), r[2]) if r else None
+
+    def test_periods(self):
+        self.assertEqual(self.p("my trades today")[:2], ("2026-11-17", "2026-11-18"))
+        self.assertEqual(self.p("yesterday")[:2], ("2026-11-16", "2026-11-17"))
+        self.assertEqual(self.p("last week")[:2], ("2026-11-09", "2026-11-16"))
+        self.assertEqual(self.p("this week")[:2], ("2026-11-16", "2026-11-18"))
+        self.assertEqual(self.p("this week", future=True)[:2], ("2026-11-17", "2026-11-23"))
+        self.assertEqual(self.p("trades summary for october")[:2], ("2026-10-01", "2026-11-01"))
+        self.assertEqual(self.p("in december")[:2], ("2025-12-01", "2026-01-01"))  # past month assumed for trades
+        self.assertEqual(self.p("last 7 days")[:2], ("2026-11-11", "2026-11-18"))
+        self.assertEqual(self.p("since 1 Nov")[:2], ("2026-11-01", "2026-11-18"))
+        self.assertEqual(self.p("between 2026-10-01 and 2026-10-15")[:2], ("2026-10-01", "2026-10-16"))
+        self.assertEqual(self.p("from 05/11/2026 to 10/11/2026")[:2], ("2026-11-05", "2026-11-11"))
+        self.assertEqual(self.p("lifetime")[2], "lifetime")
+        self.assertIsNone(self.p("how is RELIANCE looking"))
+
+
+class LivePlannerTest(unittest.TestCase):
+    """Which live tools a question triggers (tools are stubbed: no network/DB)."""
+
+    def setUp(self):
+        import rag.live as live
+        self.live = live
+        self.saved = {n: getattr(live, n) for n in ("tool_quotes", "tool_snapshots", "tool_status", "tool_market",
+                                                    "tool_movers", "tool_top_news", "tool_earnings", "tool_sizing")}
+        stub = lambda kind: (lambda *a, **k: [Doc(kind=kind, title=kind, text=kind)])
+        live.tool_quotes, live.tool_snapshots = stub("quote"), stub("snapshot")
+        live.tool_status, live.tool_market, live.tool_movers = stub("status"), stub("market"), stub("movers")
+        live.tool_top_news, live.tool_earnings, live.tool_sizing = stub("screener"), stub("earnings"), stub("calc")
+
+    def tearDown(self):
+        for n, f in self.saved.items():
+            setattr(self.live, n, f)
+
+    def tools(self, q, intents, explicit, active="RELIANCE"):
+        docs, info = self.live.plan_and_fetch(q, {"intents": intents, "explicit_symbols": explicit}, None, None, active, "15m")
+        return set(info["tools"]), info
+
+    def test_other_symbol_price_on_any_chart(self):
+        tools, info = self.tools("infy price ltp ?", ["chart"], ["INFY"])
+        self.assertIn("quotes", tools)
+        self.assertFalse(info["about_active"])
+
+    def test_sections_of_the_site(self):
+        self.assertIn("top_news", self.tools("top news", ["news"], [])[0])
+        self.assertIn("earnings", self.tools("upcoming earnings this week", ["earnings"], [])[0])
+        self.assertTrue({"market", "top_news"} <= self.tools("how's the market today?", ["news"], [])[0])
+        self.assertIn("market", self.tools("which sector is doing best today", ["company"], [])[0])
+        self.assertIn("movers", self.tools("top gainers in my watchlist", ["portfolio"], [])[0])
+        self.assertIn("status", self.tools("is the market open?", ["chart"], [])[0])
+        self.assertIn("sizing", self.tools("how many shares with 1% risk and stop at 2350", ["chart"], [])[0])
+        self.assertTrue({"quotes", "snapshot"} <= self.tools("compare TCS and INFY", ["chart"], ["TCS", "INFY"])[0])
+
+    def test_personal_questions_flag_login_when_logged_out(self):
+        _, info = self.tools("give my trades summary for october", ["portfolio"], [])
+        self.assertTrue(info["needs_login"])
+
+
+class SizingTest(unittest.TestCase):
+    def test_position_size_math(self):
+        from rag.live import tool_sizing
+
+        class U:
+            balance = 1_000_000.0
+        d = tool_sizing("how many shares with 1% risk, entry at 2400 and stop at 2350", None, U())[0]
+        self.assertIn("buy 200 shares", d.text)  # 10,000 risk / 50 per share
+        self.assertIn("₹2,475.00", d.text)       # 1.5R target
+
+
 if __name__ == "__main__":
     unittest.main()

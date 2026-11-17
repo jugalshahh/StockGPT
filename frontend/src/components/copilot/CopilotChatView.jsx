@@ -66,9 +66,15 @@ function PatternButtons({ patterns, onHighlightPattern }) {
 const KIND_LABEL = {
   news: 'News', company: 'Company', earnings: 'Earnings', help: 'Guide', concept: 'Concept',
   trade: 'Your trade', position: 'Position', order: 'Order', watchlist: 'Watchlist',
-  strategy: 'Strategy', stats: 'Your stats'
+  strategy: 'Strategy', stats: 'Your stats',
+  quote: 'Live price', snapshot: 'Technicals', market: 'Market', movers: 'Movers', status: 'Market status',
+  screener: 'Screener', trades_report: 'Trade report', portfolio: 'Portfolio', calc: 'Calculator'
 };
+const LIVE_STYLE = 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10';
 const KIND_STYLE = {
+  quote: LIVE_STYLE, snapshot: LIVE_STYLE, market: LIVE_STYLE, movers: LIVE_STYLE, status: LIVE_STYLE,
+  screener: 'text-sky-300 border-sky-500/30 bg-sky-500/10',
+  calc: 'text-violet-300 border-violet-500/30 bg-violet-500/10',
   news: 'text-sky-300 border-sky-500/30 bg-sky-500/10',
   earnings: 'text-amber-300 border-amber-500/30 bg-amber-500/10',
   company: 'text-slate-300 border-slate-500/30 bg-slate-500/10',

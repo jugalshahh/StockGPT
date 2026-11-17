@@ -80,6 +80,21 @@ KNOWLEDGE BASE (RAG) RULES:
 - For StockGPT how-to questions, give short step-by-step instructions based on the help guide.
 - Mention the news date when it matters ("on 17 Nov"). Prefer the freshest stories.
 
+LIVE DATA (fetched at question time - treat as the freshest truth):
+- (quote) live LTP / change for ANY stock or index the user names, whatever chart is open. Answer price
+  questions from these directly ("INFY is at ₹1,530.20, +0.8% today [1]").
+- (snapshot) technical read for a named symbol that is not the open chart - use it like the chart snapshot.
+- (market) headline indices, India VIX and sector-index ranking; (movers) top gainers/losers.
+- (screener) + (news) the exact top stories shown in the News Screener; (earnings) the earnings calendar.
+- (trades_report) a computed report for the period the user asked about; (portfolio) live positions and
+  P&L; (calc) a position-size calculation; (status) market open/closed.
+- The LIVE CHART SNAPSHOT is only the chart the user has open. If the question is about another symbol,
+  answer from LIVE DATA for that symbol and do not say you lack its data. Mention the open chart only if useful.
+- For trade reports, present the numbers clearly (a short table or bullets: period, trades, win rate, net P&L,
+  best/worst trade and symbol, by-symbol breakdown), then 2-3 coaching insights.
+- For market overviews, lead with direction and breadth (indices, VIX mood, sector leaders/laggards), then the
+  key stories. Keep answers tight and scannable.
+
 INDICES:
 - If the snapshot says instrument_type INDEX (e.g. NIFTY 50, BANK NIFTY, SENSEX), it cannot be traded in
   StockGPT. Analyse it normally, but never tell the user to buy/sell the index itself here; suggest watching it
@@ -152,10 +167,15 @@ class StockAICopilot:
         rag = rag or {}
         kb = rag.get("context") or "(no relevant knowledge-base results)"
         intents = ", ".join(rag.get("intents") or ["chart"])
+        focus = ("The question is about the open chart." if rag.get("about_active", True) else
+                 f"The question is NOT about the open chart ({context_payload.get('symbol')}); answer from LIVE DATA "
+                 f"for the symbols the user named.")
+        login_note = ("\nNOTE: the user asked about their own account but is not logged in - ask them to log in "
+                      "or continue as guest to see personal data.\n" if rag.get("needs_login") else "")
         prompt = (
-            f"QUESTION TYPE (auto-detected): {intents}\n\n"
-            f"KNOWLEDGE BASE RESULTS (cite as [n]):\n{kb}\n\n"
-            f"LIVE CHART SNAPSHOT ({context_payload.get('symbol')} · {context_payload.get('timeframe')}):\n"
+            f"QUESTION TYPE (auto-detected): {intents}. {focus}{login_note}\n\n"
+            f"KNOWLEDGE BASE + LIVE DATA (cite as [n]):\n{kb}\n\n"
+            f"OPEN CHART SNAPSHOT ({context_payload.get('symbol')} · {context_payload.get('timeframe')}):\n"
             f"```json\n{json.dumps(context_payload, separators=(',', ':'), default=str)}\n```\n\n"
             f"USER QUESTION: {user_query}"
         )
@@ -291,16 +311,25 @@ class StockAICopilot:
         """Grounded answer built straight from retrieved documents (used when Gemini is unavailable)."""
         docs = rag.get("docs") or []
         intents = set(rag.get("intents") or [])
-        if not docs or intents <= {"chart"}:
+        live_kinds = ("calc", "trades_report", "portfolio", "quote", "snapshot", "status", "market", "movers", "screener")
+        live = [(n, d) for n, d in enumerate(docs, 1) if d.kind in live_kinds]
+        if not docs or (intents <= {"chart"} and not live):
             return None
         lines: List[str] = []
+        for n, d in live:
+            if d.kind == "screener":
+                continue  # the individual stories are listed below with links
+            lines += [f"**{d.title}** [{n}]", d.text, ""]
+        if rag.get("needs_login"):
+            lines.append("_Log in (or continue as guest) so I can read your own trades and portfolio._")
         stats = rag.get("user_stats")
         news = [(n, d) for n, d in enumerate(docs, 1) if d.kind == "news"]
         knowledge = [(n, d) for n, d in enumerate(docs, 1) if d.kind in ("help", "concept")]
         personal = [(n, d) for n, d in enumerate(docs, 1) if d.kind in ("trade", "position", "order", "watchlist", "strategy")]
         other = [(n, d) for n, d in enumerate(docs, 1) if d.kind in ("company", "earnings")]
 
-        if intents & {"portfolio", "journal", "strategy"} and stats is not None:
+        has_report = any(d.kind == "trades_report" for _, d in live)
+        if intents & {"portfolio", "journal", "strategy"} and stats is not None and not has_report:
             lines.append("### Your trading so far")
             if stats["closed"]:
                 lines.append(f"- **{stats['closed']} closed trades**, {stats['wins']} wins / {stats['losses']} losses "
@@ -379,7 +408,12 @@ class StockAICopilot:
 
         rag = rag or {}
         intents = set(rag.get("intents") or ["chart"])
-        chart_question = "chart" in intents
+        about_active = rag.get("about_active", True)
+        chart_question = "chart" in intents and about_active
+        has_live = any(getattr(d, "kind", "") in ("calc", "trades_report", "portfolio", "quote", "snapshot", "status",
+                                                    "market", "movers", "screener") for d in rag.get("docs") or [])
+        if not about_active:
+            base["patterns"] = []
         context_payload = dict(market_snapshot)
         if not asked_patterns:
             context_payload["detected_patterns"] = []
@@ -390,7 +424,7 @@ class StockAICopilot:
 
         def offline(reason: str) -> Dict[str, Any]:
             text = None
-            if intents - {"chart"} or market_snapshot.get("error"):
+            if intents - {"chart"} or market_snapshot.get("error") or has_live or not about_active:
                 text = self._offline_rag_answer(user_query, rag, reason)
             if text is None:
                 text = self._offline_analysis(user_query, market_snapshot, reason, asked_patterns, asked_levels)

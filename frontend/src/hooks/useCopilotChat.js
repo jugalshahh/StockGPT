@@ -29,7 +29,7 @@ function welcomeMessage(symbol, timeframe) {
   return {
     id: 'welcome',
     sender: 'ai',
-    text: `**Hi, I'm your StockGPT Copilot.** I read the live **${symbol} · ${timeframe}** chart *and* StockGPT's local knowledge base: latest market news, company info, upcoming results, your trades, journal and performance, and how every feature works.\n\nTry *"Is this a good spot to buy?"*, *"Why is ${symbol} moving today?"*, *"What mistakes do I repeat?"* or *"How do I backtest a strategy?"*`,
+    text: `**Hi, I'm your StockGPT Copilot.** I see the whole site live, not just the **${symbol} · ${timeframe}** chart: prices and technicals for any stock or index, the News Screener, the earnings calendar, market & sector moves, your portfolio, trades (any period) and journal, and how every feature works.\n\nTry *"INFY price?"*, *"How's the market today?"*, *"Top news"*, *"Earnings this week"*, *"My trades summary last month"* or *"How many TCS shares with 1% risk, stop 2350?"*`,
     timestamp: nowLabel()
   };
 }
@@ -214,10 +214,14 @@ export default function useCopilotChat({ symbol, timeframe, candles }) {
 export function buildQuickPrompts(symbol, timeframe) {
   return [
     { label: 'Quick summary', query: `Give me a quick technical summary of ${symbol} on ${timeframe} right now.` },
+    { label: 'Market today', query: "How's the market today? Indices, VIX, sector leaders and laggards, and the key news." },
+    { label: 'Top news', query: 'What are the top news stories from the News Screener right now?' },
+    { label: 'My trades this week', query: 'Give me a detailed summary of my trades this week with coaching tips.' },
     { label: 'Why is it moving?', query: `Why is ${symbol} moving today? Use the latest news.` },
+    { label: 'Earnings this week', query: 'Which companies have results this week?' },
+    { label: 'Watchlist movers', query: 'Top gainers and losers in my watchlist today?' },
     { label: 'My performance', query: 'How am I doing with my trades? Review my performance and journal and tell me what to improve.' },
     { label: 'Buy or wait?', query: `Is this a good spot to enter ${symbol}? Give me the bull case, bear case and what would confirm each.` },
-    { label: 'Market news', query: 'What are the most important Indian market news stories right now?' },
     { label: 'Trend vs higher TF', query: `What is the current trend on ${timeframe} and does it align with the higher-timeframe trend?` },
     { label: 'Support & resistance', query: `What are the key support and resistance levels for ${symbol} and how close is price to them?` },
     { label: 'Stoploss & target', query: `If I go long on ${symbol} now, where should my stoploss and target be? Include risk:reward.` },

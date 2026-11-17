@@ -253,6 +253,11 @@ class LocalRAG:
                 entity_index.ensure()  # company-name matcher used to spot symbols in questions
             except Exception:
                 pass
+            try:
+                from market_data import market_data
+                market_data.get_live_quote("NIFTY50")  # first Yahoo call is slow (session/cookie setup): pay it now
+            except Exception:
+                pass
         threading.Thread(target=run, name="rag-warmup", daemon=True).start()
 
     # ---------------------------------------------------------------- per-user corpus
@@ -458,19 +463,35 @@ class LocalRAG:
                     docs.append(d)
         docs = docs[:k]
 
-        sources = [{"n": n, "kind": d.kind, "title": d.title[:160], "url": d.url,
-                    "date": d.date.astimezone(_IST).strftime("%d %b %Y, %H:%M IST") if d.date else None,
-                    "symbols": list(d.symbols[:4]), "sentiment": d.meta.get("sentiment"),
-                    "source": d.meta.get("source")} for n, d in enumerate(docs, 1)]
         return {
             "intents": sorted(intents),
             "symbols": symbols,
+            "explicit_symbols": explicit_symbols,
             "docs": docs,
-            "sources": sources,
+            "sources": build_sources(docs),
             "context": format_context(docs),
             "user_stats": user_stats,
             "ms": round((time.time() - t0) * 1000, 1),
         }
+
+    @staticmethod
+    def prepend(rag: Dict[str, Any], extra: List["Doc"]) -> Dict[str, Any]:
+        """Puts live docs (quotes, snapshots, screener news, reports...) first and renumbers the sources.
+        A live earnings calendar replaces stored earnings rows (the live one honours the asked period)."""
+        if not extra:
+            return rag
+        live_kinds = {d.kind for d in extra}
+        stored = [d for d in (rag.get("docs") or []) if not (d.kind == "earnings" and "earnings" in live_kinds)]
+        docs, seen = [], set()
+        for d in list(extra) + stored:
+            key = (d.kind, d.title)
+            if key not in seen:
+                seen.add(key)
+                docs.append(d)
+        docs = docs[:16]
+        rag = dict(rag)
+        rag["docs"], rag["sources"], rag["context"] = docs, build_sources(docs), format_context(docs)
+        return rag
 
     def _named_in(self, query: str, symbol: str) -> bool:
         name = self._company_names.get(symbol, "")
@@ -482,6 +503,13 @@ class LocalRAG:
 
 
 _IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def build_sources(docs: List[Doc]) -> List[Dict[str, Any]]:
+    return [{"n": n, "kind": d.kind, "title": d.title[:160], "url": d.url,
+             "date": d.date.astimezone(_IST).strftime("%d %b %Y, %H:%M IST") if d.date else None,
+             "symbols": list(d.symbols[:4]), "sentiment": d.meta.get("sentiment"),
+             "source": d.meta.get("source")} for n, d in enumerate(docs, 1)]
 
 
 def format_context(docs: List[Doc]) -> str:

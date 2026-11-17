@@ -119,6 +119,7 @@ Accessible via top navigation **"News & Screener"**:
 - `rag/retriever.py`: shared corpora (help/concepts, last 30 days of news with company tags, 2.6k company profiles, upcoming earnings) rebuilt in the background when news changes (<1s); per-user corpus built per request (trades + journal, positions, pending orders, watchlist, saved strategies, computed performance stats).
 - Routing → symbol detection → BM25 with recency/symbol boosts → numbered sources. Retrieval takes ~1–10 ms. The prompt gets `[n]`-numbered sources and the model must cite them; offline mode answers straight from the retrieved docs.
 - `POST /api/ai/copilot` accepts an optional Bearer token (logged-out still works). Answer cache is keyed per user. `GET /api/ai/rag-status` shows index sizes.
+- **Live tools (`rag/live.py`)**, planned per question and run in parallel: live quotes and a technical read for **any** named stock/index (whatever chart is open), market overview (headline indices, VIX mood, sector-index ranking), watchlist / large-cap movers, News Screener top stories (sector + sentiment filters, global macro, live feed), earnings calendar for any period, a detailed **trade report for any period** (`rag/periods.py`: "last week", "in October", "since 1 Nov", "between X and Y"…), live portfolio with mark-to-market, market status, and a position-size calculator. Follow-ups ("what about its RSI?") keep the symbol from the previous turn. Live docs are prepended as numbered sources; when the question isn't about the open chart, the prompt says so.
 
 ## 4. Permanently Removed Features (DO NOT RE-ADD)
 - **IPO Section**: Removed entirely from both frontend and backend upon explicit user directive. Do not recreate IPO tables, IPO navigation tabs, or IPO endpoints.
@@ -148,7 +149,7 @@ cd frontend
 npm run dev
 ```
 
-### Testing Suite (58 tests):
+### Testing Suite (63 tests):
 ```powershell
 cd backend
 .venv\Scripts\python.exe -m unittest test_account_flow          # own process: uses a throwaway DB

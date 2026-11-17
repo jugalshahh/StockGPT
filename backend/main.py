@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
+import re
 import time
 import json
 import logging
@@ -357,17 +358,40 @@ def ai_copilot_endpoint(req: AICopilotQueryRequest, authorization: Optional[str]
         from models import engine as _engine
         from rag import local_rag
 
+        from rag.live import plan_and_fetch
+        from rag.retriever import LocalRAG
+
         symbol = market_data._normalize_symbol(req.symbol)
+        history = [t.model_dump() for t in (req.history or [])]
+        query = req.query.strip()
+        # Follow-ups ("and its RSI?", "what about that one?") keep talking about the symbol named last turn
+        search_query = query
+        last_user = next((h["content"] for h in reversed(history) if h.get("role") == "user"), "")
+        if last_user and re.search(r"\b(its|that|same|them|those|this one|that one|what about|and)\b", query, re.I):
+            prev = [s for s in local_rag.detect_symbols(last_user, None) if s != symbol]
+            if prev and not [s for s in local_rag.detect_symbols(query, None)]:
+                search_query = f"{query} ({' '.join(prev[:2])})"
+
+        live_info: Dict[str, Any] = {}
         with _Session(_engine) as session:
             user = _optional_user(authorization, session)
-            # 1) Local RAG: news, companies, earnings, the user's trades/journal, help guide (~1-10 ms)
+            # 1) Local RAG: stored news, companies, earnings, the user's trades/journal, help guide (~1-10 ms)
             try:
-                rag = local_rag.retrieve(req.query, session=session, user=user, active_symbol=symbol)
+                rag = local_rag.retrieve(search_query, session=session, user=user, active_symbol=symbol)
             except Exception as e:
                 logger.warning(f"RAG retrieval failed: {e}")
                 rag = {"intents": ["chart"], "docs": [], "sources": [], "context": ""}
+            # 2) Live tools: quotes / technicals for any named symbol, screener news, earnings calendar,
+            #    period trade reports, live portfolio, market overview, movers, position sizing
+            try:
+                live_docs, live_info = plan_and_fetch(search_query, rag, session, user, symbol, req.timeframe)
+                rag = LocalRAG.prepend(rag, live_docs)
+            except Exception as e:
+                logger.warning(f"Live copilot tools failed: {e}")
+            rag["about_active"] = live_info.get("about_active", True)
+            rag["needs_login"] = live_info.get("needs_login", False)
 
-        chart_question = "chart" in rag.get("intents", ["chart"])
+        chart_question = "chart" in rag.get("intents", ["chart"]) and rag["about_active"]
 
         # 2) Chart snapshot. Prefer the exact candles the user is looking at.
         candles = (req.visible_candles or [])[-300:]
@@ -397,15 +421,16 @@ def ai_copilot_endpoint(req: AICopilotQueryRequest, authorization: Optional[str]
             symbol=symbol, timeframe=req.timeframe, candles=candles, macro_candles=macro_candles
         ) if candles else {"symbol": symbol, "timeframe": req.timeframe, "error": "No chart data available"}
 
-        history = [t.model_dump() for t in (req.history or [])]
         response = ai_copilot.generate_copilot_response(
-            user_query=req.query,
+            user_query=query,
             market_snapshot=snapshot,
             conversation_history=history,
             rag=rag,
             user_key=f"u{user.id}" if user else "anon",
         )
         response["rag_ms"] = rag.get("ms")
+        response["live_tools"] = live_info.get("tools", [])
+        response["live_ms"] = live_info.get("ms")
         response["personalised"] = user is not None
         return {"status": "SUCCESS", "data": response}
     except HTTPException:
