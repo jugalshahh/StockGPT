@@ -15,7 +15,7 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from models import engine, create_db_and_tables, describe_database
+from models import engine, create_db_and_tables, describe_database, storage_is_temporary, IS_SQLITE
 from routers.account import router as account_router, cleanup_stale_guests
 from routers.strategy import router as strategy_router
 from market_data import market_data
@@ -47,6 +47,9 @@ app.include_router(strategy_router)
 def on_startup():
     create_db_and_tables()
     logger.warning(f"Database backend: {describe_database()}")
+    if storage_is_temporary():
+        logger.error("!!! ACCOUNTS AND TRADES WILL BE DELETED ON EVERY RESTART/DEPLOY: running SQLite on Render's "
+                     "temporary disk. Set the DATABASE_URL environment variable to a Postgres database (e.g. Neon). !!!")
     try:
         removed = cleanup_stale_guests()
         if removed:
@@ -422,7 +425,10 @@ def rag_status():
 @app.get("/api/health")
 def health_check():
     """Ultra-light endpoint used by the frontend to wake the server and check liveness."""
-    return {"status": "ok", "time": int(time.time())}
+    # `persistent_storage` lets the UI warn visitors when accounts would be wiped on the next restart
+    return {"status": "ok", "time": int(time.time()),
+            "database": "sqlite" if IS_SQLITE else "postgresql",
+            "persistent_storage": not storage_is_temporary()}
 
 if __name__ == "__main__":
     import uvicorn

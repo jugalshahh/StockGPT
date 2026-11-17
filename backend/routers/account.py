@@ -196,8 +196,16 @@ def signup(req: SignUpRequest, session: Session = Depends(get_session)):
 @router.post("/api/auth/login")
 def login(req: LoginRequest, session: Session = Depends(get_session)):
     user = find_user_by_username(session, req.username)
-    if not user or user.is_guest or not user.password_hash or not verify_password(req.password, user):
-        raise HTTPException(status_code=401, detail="Incorrect username or password.")
+    if not user or user.is_guest or not user.password_hash:
+        # Availability is already public via /check-username, so saying "no such account" leaks nothing new -
+        # and it tells people the truth when the server's storage was reset instead of "wrong password".
+        from models import storage_is_temporary
+        msg = f"No account named '{(req.username or '').strip()}' exists on this server."
+        msg += (" This server is in temporary-storage mode, so accounts are erased whenever it restarts - "
+                "please sign up again." if storage_is_temporary() else " Please check the spelling or sign up.")
+        raise HTTPException(status_code=401, detail=msg)
+    if not verify_password(req.password, user):
+        raise HTTPException(status_code=401, detail="Incorrect password for this username.")
     if needs_rehash(user):
         user.password_hash = hash_password(req.password)  # silently upgrade legacy sha256 hashes
         user.salt = None

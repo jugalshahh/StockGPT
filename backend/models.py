@@ -479,6 +479,13 @@ def describe_database() -> str:
         return "sqlite (ephemeral on Render - set DATABASE_URL for persistence)"
     return "postgresql (persistent)"
 
+
+def storage_is_temporary() -> bool:
+    """True when accounts will be wiped on the next restart: SQLite on a host with a throwaway disk
+    (Render sets RENDER=true). Local SQLite on your own machine is persistent."""
+    import os
+    return IS_SQLITE and bool(os.environ.get("RENDER"))
+
 def _add_missing_columns():
     """Tiny, portable migration: add any model column missing from an existing table."""
     from sqlalchemy import inspect, text

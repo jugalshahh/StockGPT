@@ -30,6 +30,14 @@ export default function AuthModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [usernameAvailable, setUsernameAvailable] = useState(null); // true, false, or null
   const [checkingUsername, setCheckingUsername] = useState(false);
+  // Server reports whether accounts survive restarts (false = SQLite on Render's throwaway disk)
+  const [storageTemporary, setStorageTemporary] = useState(false);
+  useEffect(() => {
+    if (!isOpen) return;
+    apiFetch('/api/health', { auth: false, timeoutMs: 60000 })
+      .then((h) => setStorageTemporary(h?.persistent_storage === false))
+      .catch(() => {});
+  }, [isOpen]);
 
   // Debounced check username availability during sign up
   useEffect(() => {
@@ -216,6 +224,17 @@ export default function AuthModal({
                 <strong className="text-white block mb-0.5">Save Your Trading Progress</strong>
                 Convert your current session trades, positions, and watchlists into a permanent account!
               </div>
+            </div>
+          )}
+
+          {storageTemporary && (
+            <div className="p-3 bg-amber-950/40 border border-amber-700/60 rounded-xl text-xs text-amber-200 flex items-start gap-2" role="status">
+              <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-400" />
+              <span>
+                <strong className="text-amber-100">Temporary storage mode.</strong> This server isn't connected to a permanent
+                database yet, so accounts and trades are erased whenever it restarts or updates. If your login stopped working,
+                please sign up again.
+              </span>
             </div>
           )}
 
