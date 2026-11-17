@@ -78,6 +78,11 @@ stockgpt/
 
 ### Backend Setup (FastAPI)
 
+> **Quick start (Windows):** double-click `start-local.bat` in the project root. It creates/updates the
+> backend virtualenv, installs frontend packages if needed, starts both servers and opens the site.
+> Always start the backend with the virtualenv's Python (`backend\.venv\Scripts\python.exe -m uvicorn ...`):
+> a plain `python` on PATH may be a different install without the project's packages.
+
 1. Open a terminal and navigate to `backend/`:
    ```bash
    cd backend
@@ -102,7 +107,7 @@ stockgpt/
 
 4. Start the backend server:
    ```bash
-   uvicorn main:app --reload --port 8000
+   .\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000
    ```
    The backend will start at `http://127.0.0.1:8000`. Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
 
