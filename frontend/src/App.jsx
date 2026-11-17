@@ -23,31 +23,19 @@ import StockSearchAutocomplete from './components/StockSearchAutocomplete';
 import AuthModal from './components/AuthModal';
 import CriticalNewsMarquee from './components/CriticalNewsMarquee';
 import NewsDetailModal from './components/NewsDetailModal';
-import NewsScreenerStation from './components/NewsScreenerStation';
 import ServerStatusBanner from './components/ServerStatusBanner';
 import { Newspaper } from 'lucide-react';
 import { API_BASE_URL, WS_BASE_URL } from './config';
+import { apiFetch, loadStoredUser, storeUser } from './api';
 
 // Lazy-load modal/drawer components to reduce initial bundle footprint
 const StrategyLab = lazy(() => import('./components/StrategyLab'));
 const AICopilotDrawer = lazy(() => import('./components/AICopilotDrawer'));
+const NewsScreenerStation = lazy(() => import('./components/NewsScreenerStation'));
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState(() => {
-    // 1. Check permanent logged-in user in localStorage
-    try {
-      const savedUser = localStorage.getItem('stockgpt_user');
-      if (savedUser) return JSON.parse(savedUser);
-    } catch (e) {}
-
-    // 2. Check temporary guest user in sessionStorage (persists across refresh, but clears on window close)
-    try {
-      const savedGuest = sessionStorage.getItem('stockgpt_guest_user');
-      if (savedGuest) return JSON.parse(savedGuest);
-    } catch (e) {}
-
-    return null; // Prompt login/signup modal
-  });
+  // Restored from storage only if it carries a session token; validated against /api/auth/me below
+  const [currentUser, setCurrentUser] = useState(() => loadStoredUser());
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [convertingGuest, setConvertingGuest] = useState(null);
@@ -191,85 +179,79 @@ export default function App() {
   const wsRef = useRef(null);
 
   // Auth success handler
-  const handleAuthSuccess = (userData, isGuest = false) => {
+  const handleAuthSuccess = (userData) => {
+    storeUser(userData);
     setCurrentUser(userData);
     setIsAuthModalOpen(false);
     setConvertingGuest(null);
-
-    if (isGuest) {
-      sessionStorage.setItem('stockgpt_guest_user', JSON.stringify(userData));
-      localStorage.removeItem('stockgpt_user');
-    } else {
-      localStorage.setItem('stockgpt_user', JSON.stringify(userData));
-      sessionStorage.removeItem('stockgpt_guest_user');
-    }
   };
 
   // Logout handler
   const handleLogout = () => {
-    localStorage.removeItem('stockgpt_user');
-    sessionStorage.removeItem('stockgpt_guest_user');
+    storeUser(null);
     setCurrentUser(null);
+    setTrades([]);
+    setOrders([]);
     setIsAuthModalOpen(true);
   };
 
-  // Cleanup guest data on window close
+  // Expired / revoked session anywhere in the app → back to the login screen
   useEffect(() => {
-    const handleBeforeUnload = () => {
-      const guestRaw = sessionStorage.getItem('stockgpt_guest_user');
-      if (guestRaw) {
-        try {
-          const guest = JSON.parse(guestRaw);
-          if (guest && guest.username && guest.is_guest) {
-            navigator.sendBeacon(`${API_BASE_URL}/api/auth/guest-cleanup?guest_username=${encodeURIComponent(guest.username)}`);
-          }
-        } catch (e) {}
-      }
+    const onUnauthorized = () => {
+      storeUser(null);
+      setCurrentUser(null);
     };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('stockgpt:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('stockgpt:unauthorized', onUnauthorized);
   }, []);
 
-  // 1. Fetch Initial Data
-  const usernameParam = currentUser ? currentUser.username : 'trader';
+  // Validate the stored session once on load and refresh the profile
+  useEffect(() => {
+    if (!currentUser?.token) return;
+    apiFetch('/api/auth/me')
+      .then((d) => {
+        const merged = { ...currentUser, ...d.user, token: currentUser.token };
+        storeUser(merged);
+        setCurrentUser(merged);
+      })
+      .catch(() => { /* 401 handled globally; network errors keep the session */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
+  // 1. Fetch Initial Data (all user data is scoped by the session token)
   const fetchWatchlist = async () => {
+    if (!currentUser) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/watchlist?username=${encodeURIComponent(usernameParam)}`);
-      const data = await res.json();
-      setWatchlist(data);
+      setWatchlist(await apiFetch('/api/watchlist'));
     } catch (e) {
-      console.error('Failed to fetch watchlist:', e);
+      console.error('Failed to fetch watchlist:', e.message);
     }
   };
 
   const fetchPortfolio = async () => {
+    if (!currentUser) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/portfolio?username=${encodeURIComponent(usernameParam)}`);
-      const data = await res.json();
-      setPortfolio(data);
+      setPortfolio(await apiFetch('/api/portfolio'));
     } catch (e) {
-      console.error('Failed to fetch portfolio:', e);
+      console.error('Failed to fetch portfolio:', e.message);
     }
   };
 
   const fetchOrders = async () => {
+    if (!currentUser) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/orders?username=${encodeURIComponent(usernameParam)}`);
-      const data = await res.json();
-      setOrders(data);
+      setOrders(await apiFetch('/api/orders'));
     } catch (e) {
-      console.error('Failed to fetch orders:', e);
+      console.error('Failed to fetch orders:', e.message);
     }
   };
 
   const fetchTrades = async () => {
+    if (!currentUser) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/trades?username=${encodeURIComponent(usernameParam)}`);
-      const data = await res.json();
-      setTrades(data);
+      setTrades(await apiFetch('/api/trades?scope=all'));
     } catch (e) {
-      console.error('Failed to fetch trades:', e);
+      console.error('Failed to fetch trades:', e.message);
     }
   };
 
@@ -311,11 +293,12 @@ export default function App() {
     fetchOrders();
     fetchTrades();
     fetchMarketStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
 
     // Periodically sync market status so open/closed transitions reflect immediately
     const statusInterval = setInterval(fetchMarketStatus, 15000);
     return () => clearInterval(statusInterval);
-  }, [currentUser]);
+  }, [currentUser?.id, currentUser?.token]);
 
   useEffect(() => {
     fetchCandles(activeSymbol, timeframe);
@@ -476,29 +459,19 @@ export default function App() {
 
   const handleAddSymbol = async (sym) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/watchlist`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbol: sym, name: sym, username: usernameParam }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        alert(data.detail || `Failed to add ${sym}`);
-        return;
-      }
+      await apiFetch('/api/watchlist', { method: 'POST', body: { symbol: sym, name: sym } });
       fetchWatchlist();
     } catch (e) {
-      console.error(e);
-      alert('Network error adding symbol: ' + e.message);
+      alert(e.message || `Failed to add ${sym}`);
     }
   };
 
   const handleRemoveSymbol = async (id) => {
     try {
-      await fetch(`${API_BASE_URL}/api/watchlist/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/watchlist/${id}`, { method: 'DELETE' });
       fetchWatchlist();
     } catch (e) {
-      console.error(e);
+      console.error(e.message);
     }
   };
 
@@ -509,8 +482,13 @@ export default function App() {
   };
 
   const handleResetPortfolio = async () => {
-    if (window.confirm('Reset virtual portfolio back to initial cash balance?')) {
-      await fetch(`${API_BASE_URL}/api/portfolio/reset?username=${encodeURIComponent(usernameParam)}`, { method: 'POST' });
+    if (window.confirm('Reset your virtual cash and close all positions? Your trade history and journal are kept.')) {
+      try {
+        await apiFetch('/api/portfolio/reset', { method: 'POST' });
+      } catch (e) {
+        alert(e.message);
+        return;
+      }
       fetchPortfolio();
       fetchOrders();
       fetchTrades();
@@ -878,6 +856,7 @@ export default function App() {
                 fetchOrders();
                 fetchPortfolio();
               }}
+              onJournalSaved={fetchTrades}
               onExitPosition={(pos) => {
                 setActiveSymbol(pos.symbol);
                 setModalAction('SELL');
@@ -924,7 +903,6 @@ export default function App() {
         initialQuantity={modalQuantity}
         userPositions={portfolio.positions || []}
         onOrderPlaced={handleOrderPlaced}
-        username={usernameParam}
       />
 
       {/* Auth Modal (Login / Sign Up / Continue as Guest) */}
@@ -949,12 +927,16 @@ export default function App() {
       )}
 
       {/* Real-Time Financial News & Intelligence Screener Station */}
-      <NewsScreenerStation
-        isOpen={isNewsScreenerOpen}
-        onClose={() => setIsNewsScreenerOpen(false)}
-        onSelectSymbol={(sym) => setActiveSymbol(sym)}
-        onOpenArticleDetail={(article) => setSelectedNewsArticle(article)}
-      />
+      {isNewsScreenerOpen && (
+        <Suspense fallback={null}>
+          <NewsScreenerStation
+            isOpen={isNewsScreenerOpen}
+            onClose={() => setIsNewsScreenerOpen(false)}
+            onSelectSymbol={(sym) => setActiveSymbol(sym)}
+            onOpenArticleDetail={(article) => setSelectedNewsArticle(article)}
+          />
+        </Suspense>
+      )}
 
       {/* Deep News Article Insight Modal */}
       <NewsDetailModal

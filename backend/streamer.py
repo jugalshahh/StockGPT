@@ -110,7 +110,9 @@ class MarketStreamManager:
                         if isinstance(res, dict):
                             latest_quotes[sym] = res
 
-                    live_ltp_map = {sym: q["ltp"] for sym, q in latest_quotes.items() if "ltp" in q}
+                    # Never trigger stop-loss / target fills off placeholder prices
+                    live_ltp_map = {sym: q["ltp"] for sym, q in latest_quotes.items()
+                                    if "ltp" in q and not q.get("price_unavailable")}
 
                     # Non-blocking trigger checking in worker thread
                     executed_orders = await asyncio.to_thread(

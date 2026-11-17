@@ -38,6 +38,10 @@ class User(SQLModel, table=True):
     realized_pnl: float = Field(default=0.0)
     total_charges_paid: float = Field(default=0.0)
     created_at: datetime = Field(default_factory=get_utc_now)
+    last_login_at: Optional[datetime] = Field(default=None)
+    # Incremented on every "reset account"; tokens issued before a password change carry an older value
+    token_version: int = Field(default=0)
+    account_cycle: int = Field(default=1)  # trades from earlier resets are kept with older cycle numbers
 
     orders: List["Order"] = Relationship(back_populates="user")
     positions: List["Position"] = Relationship(back_populates="user")
@@ -94,9 +98,44 @@ class Trade(SQLModel, table=True):
     total_charges: float
     realized_pnl: float = Field(default=0.0)
     timestamp: datetime = Field(default_factory=get_utc_now, index=True)
+    account_cycle: int = Field(default=1, index=True)
 
     user_id: int = Field(foreign_key="user.id", index=True)
     user: Optional[User] = Relationship(back_populates="trades")
+
+class TradeJournal(SQLModel, table=True):
+    """One journal entry per executed trade: the why, the feeling and the lesson."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    trade_id: int = Field(foreign_key="trade.id", index=True, unique=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    setup: str = Field(default="")            # e.g. "Breakout", "Pullback to EMA21"
+    thesis: str = Field(default="")           # why the trade was taken
+    emotion: str = Field(default="")          # Calm / FOMO / Fear / Greed / Revenge / Confident
+    rating: int = Field(default=0)            # 1-5 execution quality
+    followed_plan: Optional[bool] = Field(default=None)
+    mistakes: str = Field(default="")
+    lessons: str = Field(default="")
+    tags: str = Field(default="")             # comma separated
+    notes: str = Field(default="")
+    created_at: datetime = Field(default_factory=get_utc_now)
+    updated_at: datetime = Field(default_factory=get_utc_now)
+
+class AppSetting(SQLModel, table=True):
+    """Small key/value store (e.g. the auto-generated token signing secret)."""
+    key: str = Field(primary_key=True)
+    value: str
+
+class SavedStrategy(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    name: str
+    kind: str = Field(default="rules")       # rules | python
+    entry_rule: str = Field(default="")
+    exit_rule: str = Field(default="")
+    code: str = Field(default="")
+    settings_json: str = Field(default="{}")
+    created_at: datetime = Field(default_factory=get_utc_now)
+    updated_at: datetime = Field(default_factory=get_utc_now)
 
 class WatchlistItem(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -402,40 +441,83 @@ class NewsFetchLog(SQLModel, table=True):
     duration_ms: int
     fetched_at: datetime = Field(default_factory=get_utc_now)
 
-# Consistent absolute path so the exact same SQLite database is accessed regardless of CWD
+# -------------------------------------------------------------
+# DATABASE ENGINE
+# -------------------------------------------------------------
+# Production MUST set DATABASE_URL to a persistent Postgres database (e.g. Neon / Supabase / Render Postgres).
+# Render's free web-service disk is wiped on every restart/redeploy, which previously deleted all users & trades.
+# Without DATABASE_URL we fall back to a local SQLite file for development.
 BACKEND_DIR = Path(__file__).resolve().parent
 DB_PATH = BACKEND_DIR / "paper_trading.db"
-sqlite_url = f"sqlite:///{DB_PATH.as_posix()}"
-engine = create_engine(
-    sqlite_url,
-    connect_args={"check_same_thread": False, "timeout": 30.0}
-)
+
+def _resolve_database_url() -> str:
+    url = (os.environ.get("DATABASE_URL") or "").strip()
+    if not url:
+        return f"sqlite:///{DB_PATH.as_posix()}"
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
+
+DATABASE_URL = _resolve_database_url()
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
+
+if IS_SQLITE:
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False, "timeout": 30.0})
+else:
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,      # survive serverless Postgres idling connections
+        pool_recycle=300,
+        pool_size=5,
+        max_overflow=5,
+    )
+
+def describe_database() -> str:
+    if IS_SQLITE:
+        return "sqlite (ephemeral on Render - set DATABASE_URL for persistence)"
+    return "postgresql (persistent)"
+
+def _add_missing_columns():
+    """Tiny, portable migration: add any model column missing from an existing table."""
+    from sqlalchemy import inspect, text
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    dialect = engine.dialect
+    preparer = dialect.identifier_preparer
+    for table in SQLModel.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        present = {c["name"] for c in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in present:
+                continue
+            col_type = column.type.compile(dialect=dialect)
+            default_sql = ""
+            default = getattr(column.default, "arg", None) if column.default is not None else None
+            if isinstance(default, bool):
+                default_sql = f" DEFAULT {'TRUE' if default else 'FALSE'}" if not IS_SQLITE else f" DEFAULT {1 if default else 0}"
+            elif isinstance(default, (int, float)):
+                default_sql = f" DEFAULT {default}"
+            elif isinstance(default, str):
+                default_sql = " DEFAULT '" + default.replace("'", "''") + "'"
+            stmt = f"ALTER TABLE {preparer.quote(table.name)} ADD COLUMN {preparer.quote(column.name)} {col_type}{default_sql}"
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text(stmt))
+            except Exception as e:  # pragma: no cover - logged, never fatal
+                print(f"[migration] skipped {table.name}.{column.name}: {e}")
 
 def create_db_and_tables():
     SQLModel.metadata.create_all(engine)
-    # Enable WAL mode and synchronous=NORMAL for robust concurrency and speed
-    from sqlalchemy import text
-    with engine.connect() as conn:
-        try:
-            conn.execute(text("PRAGMA journal_mode=WAL;"))
-            conn.execute(text("PRAGMA synchronous=NORMAL;"))
-            conn.commit()
-        except Exception:
-            pass
-
-        # Perform lightweight migration for existing databases if columns don't exist
-        for table, col_name, col_type in [
-            ("user", "password_hash", "TEXT"),
-            ("user", "salt", "TEXT"),
-            ("user", "is_guest", "BOOLEAN DEFAULT 0"),
-            ("user", "starting_balance", "FLOAT DEFAULT 1000000.0"),
-            ("companymetadata", "bse_code", "TEXT"),
-            ("companymetadata", "aliases", "TEXT"),
-            ("newsarticleentity", "mention_type", "TEXT DEFAULT 'PRIMARY'"),
-            ("newsarticleentity", "relevance_score", "INTEGER DEFAULT 80")
-        ]:
+    if IS_SQLITE:
+        from sqlalchemy import text
+        with engine.connect() as conn:
             try:
-                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
+                conn.execute(text("PRAGMA journal_mode=WAL;"))
+                conn.execute(text("PRAGMA synchronous=NORMAL;"))
                 conn.commit()
             except Exception:
-                pass  # column already exists
+                pass
+    _add_missing_columns()

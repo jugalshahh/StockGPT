@@ -1,0 +1,116 @@
+"""
+End-to-end tests for auth, lifetime trades, reset and journal.
+Run in its OWN process (it points the DB engine at a throwaway SQLite file):
+    python -m unittest test_account_flow
+"""
+import hashlib
+import os
+import sys
+import tempfile
+import unittest
+
+if "models" in sys.modules:  # engine already bound to the real DB by another test module
+    raise unittest.SkipTest("Run test_account_flow in a separate process")
+
+_TMP = tempfile.mkdtemp()
+os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(_TMP, 'test.db')}".replace("\\", "/")
+os.environ["DISABLE_NEWS_REFRESH"] = "1"
+os.environ.setdefault("SECRET_KEY", "test-secret")
+
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlmodel import Session  # noqa: E402
+
+import main  # noqa: E402
+from market_data import market_data  # noqa: E402
+from models import User, engine  # noqa: E402
+
+# Deterministic prices, no network
+market_data.get_live_quote = lambda sym, *a, **k: {
+    "symbol": sym, "ltp": 100.0, "change": 0, "change_percent": 0, "high": 101, "low": 99,
+    "open": 100, "volume": 1000,
+}
+market_data.is_valid_nse_symbol = lambda sym: True
+
+
+class AccountFlowTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(main.app)
+        cls.client.__enter__()  # run startup (creates tables)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.__exit__(None, None, None)
+
+    def _auth(self, token):
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_signup_login_case_insensitive_and_token_required(self):
+        r = self.client.post("/api/auth/signup", json={"username": "Jugal_T", "password": "secret123"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("token", r.json()["user"])
+
+        r = self.client.post("/api/auth/signup", json={"username": "jugal_t", "password": "other123"})
+        self.assertEqual(r.status_code, 400)  # same name, different case
+
+        r = self.client.post("/api/auth/login", json={"username": "JUGAL_t", "password": "secret123"})
+        self.assertEqual(r.status_code, 200, r.text)
+        token = r.json()["user"]["token"]
+
+        self.assertEqual(self.client.post("/api/auth/login", json={"username": "jugal_t", "password": "wrong"}).status_code, 401)
+        self.assertEqual(self.client.get("/api/portfolio").status_code, 401)
+        self.assertEqual(self.client.get("/api/portfolio", headers=self._auth("v1.bad.token")).status_code, 401)
+        self.assertEqual(self.client.get("/api/auth/me", headers=self._auth(token)).json()["user"]["username"], "Jugal_T")
+
+    def test_legacy_sha256_password_still_logs_in_and_is_upgraded(self):
+        salt = "abcd1234"
+        with Session(engine) as s:
+            s.add(User(username="oldtimer", salt=salt,
+                       password_hash=hashlib.sha256((salt + "legacypw").encode()).hexdigest()))
+            s.commit()
+        r = self.client.post("/api/auth/login", json={"username": "oldtimer", "password": "legacypw"})
+        self.assertEqual(r.status_code, 200, r.text)
+        with Session(engine) as s:
+            u = s.exec(__import__("sqlmodel").select(User).where(User.username == "oldtimer")).first()
+            self.assertTrue(u.password_hash.startswith("pbkdf2_sha256$"))
+        self.assertEqual(self.client.post("/api/auth/login", json={"username": "oldtimer", "password": "legacypw"}).status_code, 200)
+
+    def test_trades_survive_reset_and_journal_roundtrip(self):
+        token = self.client.post("/api/auth/signup", json={"username": "trader_two", "password": "secret123"}).json()["user"]["token"]
+        h = self._auth(token)
+        for side in ("BUY", "SELL"):
+            r = self.client.post("/api/orders", headers=h, json={"symbol": "RELIANCE", "quantity": 5, "order_type": side, "product_type": "CNC"})
+            self.assertEqual(r.status_code, 200, r.text)
+        trades = self.client.get("/api/trades", headers=h).json()
+        self.assertEqual(len(trades), 2)
+
+        tid = trades[0]["id"]
+        r = self.client.put(f"/api/journal/{tid}", headers=h, json={"setup": "Breakout", "emotion": "Calm", "rating": 9, "lessons": "Wait for close"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["journal"]["rating"], 5)  # clamped
+
+        self.assertEqual(self.client.post("/api/portfolio/reset", headers=h).status_code, 200)
+        after = self.client.get("/api/trades", headers=h).json()
+        self.assertEqual(len(after), 2, "trades must be kept after reset")
+        self.assertTrue(any(t["has_journal"] for t in after))
+        self.assertEqual(len(self.client.get("/api/trades?scope=current", headers=h).json()), 0)
+        self.assertIn("by_setup", self.client.get("/api/journal-stats", headers=h).json())
+
+        # Another user can't read or write this journal
+        other = self.client.post("/api/auth/signup", json={"username": "snooper", "password": "secret123"}).json()["user"]["token"]
+        self.assertEqual(self.client.get(f"/api/journal/{tid}", headers=self._auth(other)).status_code, 404)
+
+    def test_guest_converts_and_keeps_trades(self):
+        g = self.client.post("/api/auth/guest", json={}).json()["user"]
+        h = self._auth(g["token"])
+        self.client.post("/api/orders", headers=h, json={"symbol": "TCS", "quantity": 1, "order_type": "BUY"})
+        r = self.client.post("/api/auth/signup", json={"username": "was_guest", "password": "secret123", "guest_token": g["token"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        new_h = self._auth(r.json()["user"]["token"])
+        self.assertEqual(len(self.client.get("/api/trades", headers=new_h).json()), 1)
+        self.assertEqual(self.client.get("/api/portfolio", headers=h).status_code, 401)  # old guest token revoked
+        self.assertEqual(self.client.post("/api/auth/login", json={"username": "was_guest", "password": "secret123"}).status_code, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@ export default function StockSearchAutocomplete({
   value = '',
   onChange,
   onSelect,
-  placeholder = 'Search NSE stock (e.g. TATAMOTORS, RELIANCE)',
+  placeholder = 'Search NSE stock (e.g. RELIANCE, MARUTI)',
   className = '',
   autoFocus = false,
   showDropdownDirectly = false

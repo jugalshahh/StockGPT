@@ -247,10 +247,9 @@ class MarketDataProvider:
                 "change_percent": change_pct,
                 "volume": 500000,
                 "timestamp": int(now),
-                "is_simulated": False
+                "is_simulated": True,
+                "price_unavailable": True,  # placeholder price: never trade on it
             }
-            if allow_simulation and self.is_market_open():
-                return self._apply_micro_tick(clean_sym, fallback_quote)
             return fallback_quote
 
     def _apply_micro_tick(self, symbol: str, quote: Dict[str, Any]) -> Dict[str, Any]:
@@ -276,7 +275,29 @@ class MarketDataProvider:
         q["is_simulated"] = True
         return q
 
-    def get_historical_candles(
+    _CANDLE_TTL = {"1m": 20, "2m": 30, "5m": 60, "15m": 120, "30m": 180, "1h": 300, "2h": 300, "4h": 600, "1d": 900, "1wk": 3600}
+
+    def get_historical_candles(self, symbol: str, interval: str = "5m", period: str = "5d") -> List[Dict[str, Any]]:
+        """Cached wrapper: identical chart/copilot requests within the TTL never hit Yahoo again."""
+        import threading
+        if not hasattr(self, "_candle_cache"):
+            self._candle_cache: Dict[tuple, tuple] = {}
+            self._candle_lock = threading.Lock()
+        key = (self._normalize_symbol(symbol), interval, period)
+        now = time.time()
+        hit = self._candle_cache.get(key)
+        if hit and now - hit[0] < self._CANDLE_TTL.get(interval, 120):
+            return list(hit[1])
+        candles = self._fetch_historical_candles(symbol, interval, period)
+        if candles and not getattr(self, "_last_candles_synthetic", False):
+            with self._candle_lock:
+                self._candle_cache[key] = (now, candles)
+                if len(self._candle_cache) > 500:  # bound memory
+                    for k in sorted(self._candle_cache, key=lambda k: self._candle_cache[k][0])[:100]:
+                        self._candle_cache.pop(k, None)
+        return list(candles)
+
+    def _fetch_historical_candles(
         self,
         symbol: str,
         interval: str = "5m",
@@ -288,6 +309,7 @@ class MarketDataProvider:
         Intervals: 1m, 5m, 15m, 1h, 2h, 4h, 1d
         """
         clean_sym = self._normalize_symbol(symbol)
+        self._last_candles_synthetic = False
         try:
             ticker = yf.Ticker(f"{clean_sym}.NS")
             
@@ -308,12 +330,14 @@ class MarketDataProvider:
                 df = ticker.history(period="3mo", interval="1d")
 
             if df.empty:
+                self._last_candles_synthetic = True
                 return self._generate_synthetic_candles(clean_sym, count=60, interval=interval)
 
             # Drop any rows containing NaN in OHLC values (common with current/unfinalized trading days in yfinance)
             df = df.dropna(subset=["Open", "High", "Low", "Close"])
 
             if df.empty:
+                self._last_candles_synthetic = True
                 return self._generate_synthetic_candles(clean_sym, count=60, interval=interval)
 
             raw_candles = []

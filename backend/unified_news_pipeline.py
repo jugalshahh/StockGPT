@@ -21,7 +21,8 @@ from models import (
     NewsSection,
     VerificationStatus
 )
-from news_connectors import ALL_CONNECTORS, normalize_url, compute_headline_hash
+from news_connectors import ALL_CONNECTORS, normalize_url, compute_headline_hash, fetch_all_parallel
+import news_intel
 
 logger = logging.getLogger("news_pipeline")
 logger.setLevel(logging.INFO)
@@ -83,6 +84,10 @@ class UnifiedNewsIntelligencePipeline:
         self._refresher_started = True
 
         def _loop():
+            try:
+                self._run_one_time_upgrades()
+            except Exception as e:
+                logger.error(f"News upgrade step failed: {e}")
             while True:
                 try:
                     self.sync_all_sources()
@@ -92,45 +97,32 @@ class UnifiedNewsIntelligencePipeline:
 
         threading.Thread(target=_loop, name="news-refresher", daemon=True).start()
 
+    CLASSIFIER_VERSION = "4"
+
+    def _run_one_time_upgrades(self) -> None:
+        """Enrich company sectors from NSE, then re-tag stored articles once per classifier version."""
+        from models import AppSetting
+        news_intel.enrich_company_sectors()
+        with Session(engine) as session:
+            row = session.get(AppSetting, "news_classifier_version")
+            if row and row.value == self.CLASSIFIER_VERSION:
+                return
+        with self._sync_lock:
+            n = self.reclassify_existing()
+        with Session(engine) as session:
+            row = session.get(AppSetting, "news_classifier_version") or AppSetting(key="news_classifier_version", value="")
+            row.value = self.CLASSIFIER_VERSION
+            session.add(row)
+            session.commit()
+        logger.info(f"Re-classified {n} stored articles with classifier v{self.CLASSIFIER_VERSION}")
+
     def _infer_sector(self, text: str) -> str:
-        upper = text.upper()
-        for sector, keywords in self.SECTOR_RULES.items():
-            if any(k in upper for k in keywords):
-                return sector
-        return "Broad Market"
+        return news_intel.classify_sector(text, [])
 
-    def _infer_sentiment_and_impact(self, text: str) -> Tuple[NewsSentiment, str, str]:
-        upper = text.upper()
-        bull_words = ["SURGE", "JUMP", "PROFIT", "BEAT", "RALLY", "HIGHER", "EXPANDS", "GAINS", "BULLISH", "DIVIDEND", "UPGRADE", "APPROVAL"]
-        bear_words = ["FALL", "DROP", "CRASH", "LOSS", "DECLINE", "PROBE", "PENALTY", "INVESTIGATION", "DOWNGRADE", "WAR", "ESCALATION", "MISSILE", "SLUMPS"]
-
-        b_score = sum(1 for w in bull_words if w in upper)
-        s_score = sum(1 for w in bear_words if w in upper)
-
-        if b_score > 0 and s_score > 0:
-            sentiment = NewsSentiment.MIXED
-        elif b_score > s_score:
-            sentiment = NewsSentiment.BULLISH
-        elif s_score > b_score:
-            sentiment = NewsSentiment.BEARISH
-        else:
-            sentiment = NewsSentiment.NEUTRAL
-
-        # Market Impact
-        critical_words = ["RBI ANNOUNCES", "FED RATE", "INTEREST RATE", "REPO RATE", "WAR", "CRASH", "MERGER", "EARNINGS", "DISALLOWS"]
-        high_words = ["SEBI", "QUARTERLY", "SANCTION", "EXPANSION", "DIVIDEND", "REVENUE"]
-
-        if any(w in upper for w in critical_words):
-            impact = "CRITICAL"
-            duration = "Structural"
-        elif any(w in upper for w in high_words):
-            impact = "HIGH"
-            duration = "Multi-Day"
-        else:
-            impact = "MEDIUM"
-            duration = "Intraday"
-
-        return sentiment, impact, duration
+    def _infer_sentiment_and_impact(self, text: str, is_official: bool = False) -> Tuple[NewsSentiment, str, str]:
+        label, _ = news_intel.sentiment(text)
+        impact, duration = news_intel.impact(text, is_official)
+        return NewsSentiment(label), impact, duration
 
     def _calculate_priority_score(
         self,
@@ -217,18 +209,86 @@ class UnifiedNewsIntelligencePipeline:
 
         return total_score, priority, breakdown
 
-    def _extract_stock_entities(self, text: str) -> List[Tuple[str, str, bool]]:
-        """Finds matching NSE symbols and company names."""
-        upper = text.upper()
-        found = []
-        seen = set()
-        for sym, (name, _) in self.TICKER_MAP.items():
-            if f" {sym} " in f" {upper} " or sym in upper.split() or name.upper() in upper:
-                if sym not in seen:
-                    is_primary = (len(found) == 0)
-                    found.append((sym, name, is_primary))
-                    seen.add(sym)
-        return found
+    def _classify(self, headline: str, summary: str, default_section: NewsSection, is_official: bool):
+        """Returns (section|None to drop, sector, entities, sentiment, impact, duration)."""
+        text = f"{headline}. {summary}"
+        entities = news_intel.extract_entities(headline, summary)
+        strong = [e for e in entities if e["mention_type"] in ("PRIMARY", "SECONDARY")]
+        section = default_section
+        if default_section == NewsSection.MARKET_INTELLIGENCE and not is_official:
+            if not strong and not (news_intel.is_india_relevant(text) and news_intel.is_market_relevant(text)):
+                # Foreign corporate news (e.g. a US-only stock story) is not Indian market intelligence
+                if news_intel.is_macro(text):
+                    section = NewsSection.GLOBAL_MACRO
+                else:
+                    return None, None, [], None, None, None
+        sector = news_intel.classify_sector(text, entities)
+        if section == NewsSection.GLOBAL_MACRO and sector == "Broad Market":
+            sector = "Geopolitics & Commodities"
+        sentiment, impact, duration = self._infer_sentiment_and_impact(text, is_official)
+        return section, sector, entities, sentiment, impact, duration
+
+    @staticmethod
+    def _live_recency_pts(pub_dt: datetime) -> int:
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        age_hours = (datetime.now(timezone.utc) - pub_dt).total_seconds() / 3600.0
+        for limit, pts in ((2, 10), (8, 8), (24, 6), (48, 3), (96, 1)):
+            if age_hours <= limit:
+                return pts
+        return 0
+
+    @staticmethod
+    def _priority_label(score: int) -> str:
+        return "P0" if score >= 80 else "P1" if score >= 60 else "P2" if score >= 35 else "P3"
+
+    def _rank(self, articles: List[NewsArticle]) -> List[Tuple[NewsArticle, int]]:
+        """Re-scores with live recency so yesterday's story doesn't outrank today's forever."""
+        scored = []
+        for a in articles:
+            live = (a.priority_score or 0) - (a.recency_pts or 0) + self._live_recency_pts(a.published_at)
+            scored.append((a, live))
+        scored.sort(key=lambda x: (x[1], x[0].published_at), reverse=True)
+        return scored
+
+    def prune_old_articles(self, keep_days: int = 45) -> int:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=keep_days)
+        with Session(engine) as session:
+            old = session.exec(select(NewsArticle).where(NewsArticle.published_at < cutoff)).all()
+            ids = [a.article_id for a in old]
+            if ids:
+                for e in session.exec(select(NewsArticleEntity).where(NewsArticleEntity.article_id.in_(ids))).all():
+                    session.delete(e)
+                for a in old:
+                    session.delete(a)
+                session.commit()
+            return len(ids)
+
+    def reclassify_existing(self, days: int = 45) -> int:
+        """Re-tags stored articles with the current classifier (run once after classifier upgrades)."""
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        changed = 0
+        with Session(engine) as session:
+            articles = session.exec(select(NewsArticle).where(NewsArticle.published_at >= cutoff)).all()
+            for a in articles:
+                section, sector, entities, sentiment, impact, duration = self._classify(
+                    a.headline, a.summary or "", a.section, bool(a.is_official_evidence))
+                for e in session.exec(select(NewsArticleEntity).where(NewsArticleEntity.article_id == a.article_id)).all():
+                    session.delete(e)
+                if section is None:
+                    session.delete(a)
+                    changed += 1
+                    continue
+                a.section, a.sector, a.sentiment, a.market_impact, a.impact_duration = section, sector, sentiment, impact, duration
+                a.affected_assets = ", ".join(e["symbol"] for e in entities if e["mention_type"] in ("PRIMARY", "SECONDARY")) or a.affected_assets
+                session.add(a)
+                for e in entities:
+                    session.add(NewsArticleEntity(article_id=a.article_id, symbol=e["symbol"], company_name=e["company_name"],
+                                                  is_primary=e["is_primary"], mention_type=e["mention_type"],
+                                                  relevance_score=e["relevance_score"]))
+                changed += 1
+            session.commit()
+        return changed
 
     def sync_all_sources(self) -> Dict[str, Any]:
         """Thread-safe entry point: concurrent callers wait for the in-flight sync instead of duplicating it."""
@@ -255,11 +315,9 @@ class UnifiedNewsIntelligencePipeline:
             existing_recent = session.exec(
                 select(NewsArticle).order_by(NewsArticle.published_at.desc()).limit(200)
             ).all()
+            seen_ids, seen_clusters = set(), set()
 
-            for connector in ALL_CONNECTORS:
-                t0 = time.time()
-                raw_items = connector.fetch_articles()
-                dur_ms = int((time.time() - t0) * 1000)
+            for connector, raw_items, dur_ms in fetch_all_parallel():
                 new_connector_count = 0
 
                 for item in raw_items:
@@ -287,6 +345,9 @@ class UnifiedNewsIntelligencePipeline:
 
                     # Level 1 & 2: Hash Deduplication
                     art_id = compute_headline_hash(f"{headline}_{url}")
+                    if art_id in seen_ids:
+                        continue  # same story syndicated in two feeds this run
+                    seen_ids.add(art_id)
                     exists = session.exec(select(NewsArticle).where(NewsArticle.article_id == art_id)).first()
                     if exists:
                         continue
@@ -312,35 +373,25 @@ class UnifiedNewsIntelligencePipeline:
                     if is_dupe:
                         continue
 
-                    # Assign or create story cluster
+                    # Classify: section (drops non-Indian corporate stories), sector, entities, sentiment, impact
+                    final_section, sector, entity_rows, sentiment, impact, duration = self._classify(
+                        headline, summary, default_section, is_official)
+                    if final_section is None:
+                        continue
+                    # Assign or create story cluster (only for articles we keep)
                     if not matched_cluster_id:
                         matched_cluster_id = f"STORY_{datetime.now(timezone.utc).strftime('%Y%m%d')}_{art_id[:8]}"
-                        new_cluster = NewsStoryCluster(
-                            cluster_id=matched_cluster_id,
-                            headline=headline,
-                            summary=summary[:150]
-                        )
-                        session.add(new_cluster)
-
-                    # Extract affected stocks & sector
-                    combined_text = f"{headline} {summary}"
-                    sector = self._infer_sector(combined_text)
-                    entities = self._extract_stock_entities(combined_text)
-
-                    # Determine Section
-                    if default_section == NewsSection.GLOBAL_MACRO or sector == "Geopolitics & Commodities":
-                        final_section = NewsSection.GLOBAL_MACRO
-                    else:
-                        final_section = NewsSection.MARKET_INTELLIGENCE
-
-                    # Sentiment, Impact, Priority Score
-                    sentiment, impact, duration = self._infer_sentiment_and_impact(combined_text)
+                        if matched_cluster_id not in seen_clusters and session.exec(select(NewsStoryCluster.id).where(NewsStoryCluster.cluster_id == matched_cluster_id)).first() is None:
+                            session.add(NewsStoryCluster(cluster_id=matched_cluster_id, headline=headline, summary=summary[:150]))
+                        seen_clusters.add(matched_cluster_id)
+                    strong_entities = [e for e in entity_rows if e["mention_type"] in ("PRIMARY", "SECONDARY")]
+                    entities = [(e["symbol"], e["company_name"], e["is_primary"]) for e in strong_entities]
                     tot_score, priority, breakdown = self._calculate_priority_score(
                         headline=headline,
                         summary=summary,
                         source_weight=connector.credibility_weight,
                         is_official=is_official,
-                        symbols_count=len(entities),
+                        symbols_count=len(strong_entities),
                         impact=impact,
                         pub_dt=pub_dt
                     )
@@ -381,15 +432,15 @@ class UnifiedNewsIntelligencePipeline:
                     new_connector_count += 1
                     existing_recent.insert(0, new_article)
 
-                    # Add article entities
-                    for sym, comp_name, is_pri in entities:
+                    # Add article entities (with mention type so the stock finder can filter competitors/incidental)
+                    for e in entity_rows:
                         session.add(NewsArticleEntity(
                             article_id=art_id,
-                            symbol=sym,
-                            company_name=comp_name,
-                            is_primary=is_pri,
-                            mention_type="PRIMARY" if is_pri else "SECONDARY",
-                            relevance_score=90 if is_pri else 70
+                            symbol=e["symbol"],
+                            company_name=e["company_name"],
+                            is_primary=e["is_primary"],
+                            mention_type=e["mention_type"],
+                            relevance_score=e["relevance_score"]
                         ))
 
                 # Log fetch record
@@ -404,7 +455,13 @@ class UnifiedNewsIntelligencePipeline:
 
             session.commit()
             self._last_full_sync = datetime.now(timezone.utc)
-            logger.info(f"Sync completed in {time.time()-start_time:.2f}s: {total_new} new articles added.")
+        try:
+            pruned = self.prune_old_articles()
+            if pruned:
+                logger.info(f"Pruned {pruned} articles older than 45 days")
+        except Exception as e:
+            logger.warning(f"Prune failed: {e}")
+        logger.info(f"Sync completed in {time.time()-start_time:.2f}s: {total_new} new articles added.")
 
         return {
             "status": "SUCCESS",
@@ -413,6 +470,23 @@ class UnifiedNewsIntelligencePipeline:
             "duration_seconds": round(time.time() - start_time, 2)
         }
 
+    def _ranked_section(self, session: Session, section: NewsSection, days: int, sector=None, sentiment=None):
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        query = select(NewsArticle).where(NewsArticle.section == section, NewsArticle.published_at >= cutoff)
+        if sector and sector != "ALL":
+            query = query.where(NewsArticle.sector == sector)
+        if sentiment and sentiment != "ALL":
+            query = query.where(NewsArticle.sentiment == sentiment)
+        candidates = session.exec(query.order_by(NewsArticle.published_at.desc()).limit(500)).all()
+        if not candidates:  # quiet period: fall back to the most recent stories regardless of age
+            fallback = select(NewsArticle).where(NewsArticle.section == section)
+            if sector and sector != "ALL":
+                fallback = fallback.where(NewsArticle.sector == sector)
+            if sentiment and sentiment != "ALL":
+                fallback = fallback.where(NewsArticle.sentiment == sentiment)
+            candidates = session.exec(fallback.order_by(NewsArticle.published_at.desc()).limit(100)).all()
+        return self._rank(candidates)
+
     def get_market_intelligence(
         self,
         sector: Optional[str] = None,
@@ -420,34 +494,36 @@ class UnifiedNewsIntelligencePipeline:
         sentiment: Optional[str] = None,
         limit: int = 40
     ) -> List[Dict[str, Any]]:
-        """Retrieves verified Indian Market Intelligence news with AI metadata."""
+        """Indian market intelligence ranked by significance with live recency decay (last 7 days)."""
         with Session(engine) as session:
             self._ensure_data(session, NewsSection.MARKET_INTELLIGENCE)
-
-            query = select(NewsArticle).where(NewsArticle.section == NewsSection.MARKET_INTELLIGENCE)
-            if sector and sector != "ALL":
-                query = query.where(NewsArticle.sector == sector)
+            ranked = self._ranked_section(session, NewsSection.MARKET_INTELLIGENCE, 7, sector, sentiment)
             if priority and priority != "ALL":
-                query = query.where(NewsArticle.priority == priority)
-            if sentiment and sentiment != "ALL":
-                query = query.where(NewsArticle.sentiment == sentiment)
-
-            articles = session.exec(query.order_by(NewsArticle.priority_score.desc(), NewsArticle.published_at.desc()).limit(limit)).all()
-            return [self._format_article_payload(a, session) for a in articles]
+                ranked = [(a, sc) for a, sc in ranked if self._priority_label(sc) == priority]
+            return self._format_many(ranked[:limit], session)
 
     def get_global_macro(self, limit: int = 35) -> List[Dict[str, Any]]:
-        """Retrieves Global Macro, Geopolitics, Commodities, and Central Bank stories."""
+        """Global macro, geopolitics, commodities and central bank stories (last 5 days, live-ranked)."""
         with Session(engine) as session:
             self._ensure_data(session, NewsSection.GLOBAL_MACRO)
+            ranked = self._ranked_section(session, NewsSection.GLOBAL_MACRO, 5)
+            return self._format_many(ranked[:limit], session)
 
-            articles = session.exec(
-                select(NewsArticle)
-                .where(NewsArticle.section == NewsSection.GLOBAL_MACRO)
-                .order_by(NewsArticle.priority_score.desc(), NewsArticle.published_at.desc())
-                .limit(limit)
-            ).all()
-
-            return [self._format_article_payload(a, session) for a in articles]
+    def _format_many(self, ranked: List[Tuple[NewsArticle, int]], session: Session) -> List[Dict[str, Any]]:
+        """Batch-loads entities (one query instead of one per article) and applies the live score."""
+        ids = [a.article_id for a, _ in ranked]
+        ents: Dict[str, List[NewsArticleEntity]] = {}
+        if ids:
+            for e in session.exec(select(NewsArticleEntity).where(NewsArticleEntity.article_id.in_(ids))).all():
+                ents.setdefault(e.article_id, []).append(e)
+        out = []
+        for a, live in ranked:
+            payload = self._format_article_payload(a, session, entities=ents.get(a.article_id, []))
+            payload["priority_score"] = live
+            payload["priority"] = self._priority_label(live)
+            payload["score_breakdown"]["recency"] = self._live_recency_pts(a.published_at)
+            out.append(payload)
+        return out
 
     def get_live_news_feed(
         self,
@@ -475,18 +551,21 @@ class UnifiedNewsIntelligencePipeline:
                 .limit(limit)
             ).all()
 
-            return [self._format_article_payload(a, session) for a in articles]
+            return self._format_many([(a, a.priority_score or 0) for a in articles], session)
 
-    def _format_article_payload(self, a: NewsArticle, session: Session) -> Dict[str, Any]:
+    def _format_article_payload(self, a: NewsArticle, session: Session, entities: Optional[List[NewsArticleEntity]] = None) -> Dict[str, Any]:
         """Formats comprehensive article payload for frontend consumption."""
-        # Convert UTC to IST
-        pub_ist = a.published_at.replace(tzinfo=timezone.utc).astimezone(IST)
-        ing_ist = a.ingested_at.replace(tzinfo=timezone.utc).astimezone(IST)
+        pub_ist = (a.published_at if a.published_at.tzinfo else a.published_at.replace(tzinfo=timezone.utc)).astimezone(IST)
+        ing_ist = (a.ingested_at if a.ingested_at.tzinfo else a.ingested_at.replace(tzinfo=timezone.utc)).astimezone(IST)
 
-        entities = session.exec(
-            select(NewsArticleEntity).where(NewsArticleEntity.article_id == a.article_id)
-        ).all()
-        symbols = [e.symbol for e in entities]
+        if entities is None:
+            entities = session.exec(
+                select(NewsArticleEntity).where(NewsArticleEntity.article_id == a.article_id)
+            ).all()
+        # Only genuine subjects of the story, strongest first (competitor / passing mentions are hidden)
+        strong = sorted((e for e in entities if (e.mention_type or "PRIMARY") in ("PRIMARY", "SECONDARY")),
+                        key=lambda e: -(e.relevance_score or 0))
+        symbols = [e.symbol for e in strong]
 
         return {
             "id": a.article_id,

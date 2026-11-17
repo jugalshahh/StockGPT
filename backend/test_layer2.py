@@ -2,7 +2,9 @@ import pytest
 from fastapi.testclient import TestClient
 from market_data import market_data
 from main import app
+from models import create_db_and_tables
 
+create_db_and_tables()  # same migration step the app runs on startup
 client = TestClient(app)
 
 def test_market_status():
@@ -60,7 +62,10 @@ def test_candles_endpoint():
     assert len(data["candles"]) > 0
 
 def test_enriched_watchlist_endpoint():
-    res = client.get("/api/watchlist?username=trader")
+    # Watchlists are private: unauthenticated access is rejected, a guest session gets its own
+    assert client.get("/api/watchlist").status_code == 401
+    token = client.post("/api/auth/guest", json={}).json()["user"]["token"]
+    res = client.get("/api/watchlist", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 200
     items = res.json()
     assert len(items) > 0

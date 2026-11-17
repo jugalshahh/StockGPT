@@ -19,7 +19,7 @@ const DEFAULT_WATCHLISTS = [
   {
     id: 'default',
     name: 'Main Watchlist',
-    symbols: ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK', 'TATAMOTORS', 'SBIN', 'BHARTIARTL', 'ITC', 'LT']
+    symbols: ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK', 'MARUTI', 'SBIN', 'BHARTIARTL', 'ITC', 'LT']
   }
 ];
 
@@ -456,9 +456,9 @@ export default function Watchlist({
                 <div className="text-right shrink-0 flex items-center gap-2">
                   <div>
                     <div className="font-mono text-xs font-semibold text-white">
-                      ₹{ltp ? Number(ltp).toFixed(2) : '---'}
+                      {tick.price_unavailable ? <span className="text-slate-500" title="Live price unavailable (symbol may be delisted or renamed)">N/A</span> : `₹${ltp ? Number(ltp).toFixed(2) : '---'}`}
                     </div>
-                    {ltp && (
+                    {ltp && !tick.price_unavailable && (
                       <div className={`text-[10px] font-mono flex items-center justify-end gap-0.5 ${
                         isPositive ? 'text-trade-green' : 'text-trade-red'
                       }`}>

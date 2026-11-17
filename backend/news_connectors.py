@@ -5,7 +5,7 @@ import hashlib
 import logging
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
 import requests
 from email.utils import parsedate_to_datetime
@@ -72,24 +72,29 @@ def translate_to_english_if_needed(text: str) -> Optional[str]:
     # If it is still non-English and cannot be translated, reject it
     return None
 
-def parse_rss_pubdate(date_str: str) -> datetime:
-    """Converts RSS pubDate or ISO string to UTC datetime."""
-    if not date_str:
-        return datetime.now(timezone.utc)
+def parse_rss_pubdate(date_str: str) -> Optional[datetime]:
+    """Parses RSS/ISO/NSE date strings to UTC. Returns None when unparseable (never invents 'now')."""
+    if not date_str or not str(date_str).strip():
+        return None
+    s = str(date_str).strip()
     try:
-        dt = parsedate_to_datetime(date_str)
-        if dt.tzinfo is None:
-            return dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+        dt = parsedate_to_datetime(s)
+        if dt is not None:
+            return (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt).astimezone(timezone.utc)
     except Exception:
         pass
-    # Fallback ISO
-    for fmt in ["%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"]:
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return (dt.replace(tzinfo=IST) if dt.tzinfo is None else dt).astimezone(timezone.utc)
+    except Exception:
+        pass
+    # NSE style "16-Nov-2026 23:38:57" and friends, published in IST
+    for fmt in ("%d-%b-%Y %H:%M:%S", "%d-%b-%Y %H:%M", "%d-%b-%Y", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
-            return datetime.strptime(date_str[:19], fmt).replace(tzinfo=timezone.utc)
+            return datetime.strptime(s, fmt).replace(tzinfo=IST).astimezone(timezone.utc)
         except ValueError:
             continue
-    return datetime.now(timezone.utc)
+    return None
 
 class BaseConnector:
     """Base class for independent news connectors with backoff and health tracking."""
@@ -119,11 +124,11 @@ class NSEAnnouncementConnector(BaseConnector):
     def fetch_articles(self) -> List[Dict[str, Any]]:
         articles = []
         try:
-            resp = self.session.get(self.url, headers={"Referer": "https://www.nseindia.com/"}, timeout=8)
+            resp = self.session.get(self.url, headers={"Referer": "https://www.nseindia.com/"}, timeout=12)
             self.last_status_code = resp.status_code
             if resp.status_code == 200:
                 data = resp.json()
-                for item in data[:25]:
+                for item in data[:40]:
                     symbol = item.get("symbol", "").strip()
                     desc = item.get("desc", "").strip()
                     company = item.get("sm_name", symbol).strip()
@@ -144,7 +149,7 @@ class NSEAnnouncementConnector(BaseConnector):
                         "url": normalize_url(link),
                         "source_id": self.source_id,
                         "source_name": self.name,
-                        "published_at": parse_rss_pubdate(pub_time),
+                        "published_at": parse_rss_pubdate(pub_time) or parse_rss_pubdate(item.get("sort_date", "")) or datetime.now(timezone.utc),
                         "is_official": True,
                         "symbols": [symbol] if symbol else [],
                         "section": "MARKET_INTELLIGENCE"
@@ -154,340 +159,143 @@ class NSEAnnouncementConnector(BaseConnector):
             logger.warning(f"NSE announcement fetch error: {e}")
         return articles
 
-class BSEAnnouncementConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("BSE_CORP_ANNOUNCEMENTS", "BSE Official Announcements", "OFFICIAL_EXCHANGE", 20)
-        self.url = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w?strCat=-1&strPrevDate=20261107&strScrip=&strSearch=P&strToDate=20261108&strType=C"
+
+class RSSConnector(BaseConnector):
+    """Generic, config-driven RSS/Atom connector."""
+
+    def __init__(self, source_id: str, name: str, source_type: str, weight: int, url: str, section: str,
+                 is_official: bool = False, limit: int = 30, timeout: int = 12, headline_prefix: str = "",
+                 default_summary: str = "", strip_publisher_suffix: bool = False, exclude: Optional[str] = None,
+                 translate: bool = False):
+        super().__init__(source_id, name, source_type, weight)
+        self.url = url
+        self.section = section
+        self.is_official = is_official
+        self.limit = limit
+        self.timeout = timeout
+        self.headline_prefix = headline_prefix
+        self.default_summary = default_summary
+        self.strip_publisher_suffix = strip_publisher_suffix
+        self.exclude = re.compile(exclude, re.IGNORECASE) if exclude else None
+        self.translate = translate
 
     def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
+        articles: List[Dict[str, Any]] = []
+        self.last_error = None
         try:
-            resp = self.session.get(self.url, timeout=8)
+            resp = self.session.get(self.url, timeout=self.timeout)
             self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                data = resp.json()
-                table = data.get("Table", [])
-                for item in table[:20]:
-                    scrip = str(item.get("SCRIP_CD", "")).strip()
-                    s_name = item.get("SLONGNAME", "").strip()
-                    head = item.get("NEWSSUB", "").strip()
-                    body = item.get("NEWS_DT", "")
-                    if head:
-                        articles.append({
-                            "headline": f"{s_name}: {head}",
-                            "summary": clean_html_text(item.get("HEADLINE", head)),
-                            "url": f"https://www.bseindia.com/corporates/ann.html?scrip={scrip}",
-                            "source_id": self.source_id,
-                            "source_name": self.name,
-                            "published_at": parse_rss_pubdate(body),
-                            "is_official": True,
-                            "symbols": [s_name] if s_name else [],
-                            "section": "MARKET_INTELLIGENCE"
-                        })
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"BSE announcement fetch error: {e}")
-        return articles
-
-# ----------------- 2. OFFICIAL REGULATORY CONNECTORS -----------------
-
-class RBIPressConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("RBI_PRESS_RELEASES", "Reserve Bank of India (RBI)", "OFFICIAL_REGULATORY", 20)
-        self.url = "https://rbi.org.in/pressreleases_rss.xml"
-
-    def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
-        try:
-            resp = self.session.get(self.url, timeout=8)
-            self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:20]:
+            if resp.status_code != 200:
+                self.last_error = f"HTTP {resp.status_code}"
+                return articles
+            root = ET.fromstring(resp.content)
+            items = root.findall(".//item")
+            atom = False
+            if not items:  # Atom feeds
+                items = root.findall(".//{http://www.w3.org/2005/Atom}entry")
+                atom = True
+            for item in items[: self.limit]:
+                if atom:
+                    ns = "{http://www.w3.org/2005/Atom}"
+                    title = clean_html_text(item.findtext(f"{ns}title", ""))
+                    link_el = item.find(f"{ns}link")
+                    link = (link_el.get("href") if link_el is not None else "") or ""
+                    pub = item.findtext(f"{ns}updated", "") or item.findtext(f"{ns}published", "")
+                    desc = clean_html_text(item.findtext(f"{ns}summary", ""))
+                else:
                     title = clean_html_text(item.findtext("title", ""))
-                    link = item.findtext("link", "").strip()
-                    pub_date = item.findtext("pubDate", "")
+                    link = (item.findtext("link", "") or "").strip()
+                    pub = item.findtext("pubDate", "") or item.findtext("{http://purl.org/dc/elements/1.1/}date", "")
                     desc = clean_html_text(item.findtext("description", ""))
-                    if title:
-                        articles.append({
-                            "headline": title,
-                            "summary": desc if len(desc) > 20 else f"Official regulatory announcement and press release issued by the Reserve Bank of India.",
-                            "url": normalize_url(link),
-                            "source_id": self.source_id,
-                            "source_name": self.name,
-                            "published_at": parse_rss_pubdate(pub_date),
-                            "is_official": True,
-                            "symbols": ["BANKNIFTY", "HDFCBANK", "SBIN"],
-                            "section": "GLOBAL_MACRO"
-                        })
+                if not title:
+                    continue
+                if self.strip_publisher_suffix and " - " in title:
+                    title = title.rsplit(" - ", 1)[0].strip()
+                if self.exclude and self.exclude.search(title):
+                    continue
+                if self.translate:
+                    title = translate_to_english_if_needed(title)
+                    if not title:
+                        continue
+                    desc = (translate_to_english_if_needed(desc) if desc else title) or title
+                published = parse_rss_pubdate(pub)
+                if published is None:
+                    continue  # never invent a timestamp: undated items are dropped
+                summary = desc if len(desc) > 20 else (self.default_summary or title)
+                articles.append({
+                    "headline": f"{self.headline_prefix}{title}",
+                    "summary": summary[:1200],
+                    "url": normalize_url(link),
+                    "source_id": self.source_id,
+                    "source_name": self.name,
+                    "published_at": published,
+                    "is_official": self.is_official,
+                    "symbols": [],
+                    "section": self.section,
+                })
         except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"RBI press release fetch error: {e}")
+            self.last_error = str(e)[:300]
+            logger.warning(f"{self.name} fetch error: {e}")
         return articles
 
-class SEBIPressConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("SEBI_PRESS_RELEASES", "Securities & Exchange Board of India (SEBI)", "OFFICIAL_REGULATORY", 20)
-        self.url = "https://www.sebi.gov.in/sebirss.xml"
 
-    def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
-        try:
-            resp = self.session.get(self.url, timeout=8)
-            self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:20]:
-                    title = clean_html_text(item.findtext("title", ""))
-                    link = item.findtext("link", "").strip()
-                    pub_date = item.findtext("pubDate", "")
-                    desc = clean_html_text(item.findtext("description", ""))
-                    if title:
-                        articles.append({
-                            "headline": title,
-                            "summary": desc if len(desc) > 20 else f"Official regulatory circular and order from Securities and Exchange Board of India (SEBI).",
-                            "url": normalize_url(link),
-                            "source_id": self.source_id,
-                            "source_name": self.name,
-                            "published_at": parse_rss_pubdate(pub_date),
-                            "is_official": True,
-                            "symbols": ["NIFTY"],
-                            "section": "MARKET_INTELLIGENCE"
-                        })
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"SEBI press release fetch error: {e}")
-        return articles
-
-class PIBConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("PIB_FINANCE", "Press Information Bureau (PIB)", "OFFICIAL_REGULATORY", 18)
-        self.url = "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1"
-
-    def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
-        try:
-            resp = self.session.get(self.url, timeout=8)
-            self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:20]:
-                    title = clean_html_text(item.findtext("title", ""))
-                    link = item.findtext("link", "").strip()
-                    pub_date = item.findtext("pubDate", "")
-                    desc = clean_html_text(item.findtext("description", ""))
-
-                    # Translate Hindi / Indic titles & summaries to English
-                    eng_title = translate_to_english_if_needed(title)
-                    if not eng_title:
-                        continue  # Skip if translation failed or non-English
-
-                    eng_desc = translate_to_english_if_needed(desc) if desc else eng_title
-                    if not eng_desc:
-                        eng_desc = eng_title
-
-                    articles.append({
-                        "headline": eng_title,
-                        "summary": eng_desc if len(eng_desc) > 20 else eng_title,
-                        "url": normalize_url(link),
-                        "source_id": self.source_id,
-                        "source_name": self.name,
-                        "published_at": parse_rss_pubdate(pub_date),
-                        "is_official": True,
-                        "symbols": ["NIFTY"],
-                        "section": "GLOBAL_MACRO"
-                    })
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"PIB fetch error: {e}")
-        return articles
-
-class FedPressConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("FED_RESERVE", "Federal Reserve Board (US)", "OFFICIAL_REGULATORY", 20)
-        self.url = "https://www.federalreserve.gov/feeds/press_all.xml"
-
-    def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
-        try:
-            resp = self.session.get(self.url, timeout=8)
-            self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:15]:
-                    title = clean_html_text(item.findtext("title", ""))
-                    link = item.findtext("link", "").strip()
-                    pub_date = item.findtext("pubDate", "")
-                    desc = clean_html_text(item.findtext("description", ""))
-                    if title:
-                        articles.append({
-                            "headline": f"US Federal Reserve: {title}",
-                            "summary": desc if len(desc) > 20 else title,
-                            "url": normalize_url(link),
-                            "source_id": self.source_id,
-                            "source_name": self.name,
-                            "published_at": parse_rss_pubdate(pub_date),
-                            "is_official": True,
-                            "symbols": ["USD/INR", "NIFTY"],
-                            "section": "GLOBAL_MACRO"
-                        })
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"Federal reserve fetch error: {e}")
-        return articles
-
-class ECBConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("ECB_PRESS", "European Central Bank (ECB)", "OFFICIAL_REGULATORY", 18)
-        self.url = "https://www.ecb.europa.eu/rss/press.html"
-
-    def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
-        try:
-            resp = self.session.get(self.url, timeout=8)
-            self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:10]:
-                    title = clean_html_text(item.findtext("title", ""))
-                    link = item.findtext("link", "").strip()
-                    pub_date = item.findtext("pubDate", "")
-                    desc = clean_html_text(item.findtext("description", ""))
-                    if title:
-                        articles.append({
-                            "headline": f"ECB: {title}",
-                            "summary": desc if len(desc) > 20 else title,
-                            "url": normalize_url(link),
-                            "source_id": self.source_id,
-                            "source_name": self.name,
-                            "published_at": parse_rss_pubdate(pub_date),
-                            "is_official": True,
-                            "symbols": ["Global Macro"],
-                            "section": "GLOBAL_MACRO"
-                        })
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"ECB fetch error: {e}")
-        return articles
-
-# ----------------- 3. DISCOVERY FINANCIAL MEDIA CONNECTORS -----------------
-
-class BusinessStandardConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("BUSINESS_STANDARD", "Business Standard", "MAINSTREAM_FINANCIAL", 15)
-        self.url = "https://www.business-standard.com/rss/markets-106.rss"
-
-    def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
-        try:
-            resp = self.session.get(self.url, timeout=8)
-            self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:20]:
-                    title = clean_html_text(item.findtext("title", ""))
-                    link = item.findtext("link", "").strip()
-                    pub_date = item.findtext("pubDate", "")
-                    desc = clean_html_text(item.findtext("description", ""))
-                    if title:
-                        articles.append({
-                            "headline": title,
-                            "summary": desc if len(desc) > 20 else title,
-                            "url": normalize_url(link),
-                            "source_id": self.source_id,
-                            "source_name": self.name,
-                            "published_at": parse_rss_pubdate(pub_date),
-                            "is_official": False,
-                            "symbols": [],
-                            "section": "MARKET_INTELLIGENCE"
-                        })
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"Business Standard fetch error: {e}")
-        return articles
-
-class EconomicTimesConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("ECONOMIC_TIMES", "The Economic Times", "MAINSTREAM_FINANCIAL", 15)
-        self.url = "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"
-
-    def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
-        try:
-            resp = self.session.get(self.url, timeout=8)
-            self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:20]:
-                    title = clean_html_text(item.findtext("title", ""))
-                    link = item.findtext("link", "").strip()
-                    pub_date = item.findtext("pubDate", "")
-                    desc = clean_html_text(item.findtext("description", ""))
-                    if title:
-                        articles.append({
-                            "headline": title,
-                            "summary": desc if len(desc) > 20 else title,
-                            "url": normalize_url(link),
-                            "source_id": self.source_id,
-                            "source_name": self.name,
-                            "published_at": parse_rss_pubdate(pub_date),
-                            "is_official": False,
-                            "symbols": [],
-                            "section": "MARKET_INTELLIGENCE"
-                        })
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"Economic Times fetch error: {e}")
-        return articles
-
-class GlobalMacroMediaConnector(BaseConnector):
-    def __init__(self):
-        super().__init__("GLOBAL_MACRO_FEED", "Global Geopolitics & Macro Wire", "MAINSTREAM_FINANCIAL", 14)
-        self.url = "https://news.google.com/rss/search?q=geopolitics+crude+oil+gold+Fed+central+bank+when:2d&hl=en-US&gl=US&ceid=US:en"
-
-    def fetch_articles(self) -> List[Dict[str, Any]]:
-        articles = []
-        try:
-            resp = self.session.get(self.url, timeout=8)
-            self.last_status_code = resp.status_code
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:20]:
-                    title = clean_html_text(item.findtext("title", ""))
-                    link = item.findtext("link", "").strip()
-                    pub_date = item.findtext("pubDate", "")
-                    desc = clean_html_text(item.findtext("description", ""))
-                    source = "Global Wire"
-                    if " - " in title:
-                        parts = title.rsplit(" - ", 1)
-                        title = parts[0]
-                        source = parts[1]
-                    if title:
-                        articles.append({
-                            "headline": title,
-                            "summary": desc if len(desc) > 20 else title,
-                            "url": normalize_url(link),
-                            "source_id": self.source_id,
-                            "source_name": source,
-                            "published_at": parse_rss_pubdate(pub_date),
-                            "is_official": False,
-                            "symbols": ["Crude Oil", "Gold", "USD/INR"],
-                            "section": "GLOBAL_MACRO"
-                        })
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"Global macro feed error: {e}")
-        return articles
+MI, GM = "MARKET_INTELLIGENCE", "GLOBAL_MACRO"
 
 ALL_CONNECTORS: List[BaseConnector] = [
+    # Official exchange & regulators
     NSEAnnouncementConnector(),
-    BSEAnnouncementConnector(),
-    RBIPressConnector(),
-    SEBIPressConnector(),
-    PIBConnector(),
-    FedPressConnector(),
-    ECBConnector(),
-    BusinessStandardConnector(),
-    EconomicTimesConnector(),
-    GlobalMacroMediaConnector()
+    RSSConnector("RBI_PRESS_RELEASES", "Reserve Bank of India (RBI)", "OFFICIAL_REGULATORY", 20,
+                 "https://rbi.org.in/pressreleases_rss.xml", GM, is_official=True,
+                 default_summary="Official press release issued by the Reserve Bank of India."),
+    # PIB removed: its English feed now serves undated Hindi items and took ~20s per sync.
+    RSSConnector("FED_RESERVE", "Federal Reserve Board (US)", "OFFICIAL_REGULATORY", 20,
+                 "https://www.federalreserve.gov/feeds/press_all.xml", GM, is_official=True, limit=15,
+                 headline_prefix="US Federal Reserve: ",
+                 exclude=r"enforcement action|termination of enforcement|application|approval of proposal"),
+    RSSConnector("ECB_PRESS", "European Central Bank (ECB)", "OFFICIAL_REGULATORY", 18,
+                 "https://www.ecb.europa.eu/rss/press.html", GM, is_official=True, limit=15, timeout=15, headline_prefix="ECB: "),
+    # Indian financial press
+    RSSConnector("ECONOMIC_TIMES", "The Economic Times", "MAINSTREAM_FINANCIAL", 15,
+                 "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms", MI),
+    RSSConnector("ET_STOCKS", "The Economic Times · Stocks", "MAINSTREAM_FINANCIAL", 15,
+                 "https://economictimes.indiatimes.com/markets/stocks/news/rssfeeds/2146842.cms", MI, limit=40),
+    RSSConnector("ET_ECONOMY", "The Economic Times · Economy", "MAINSTREAM_FINANCIAL", 14,
+                 "https://economictimes.indiatimes.com/news/economy/rssfeeds/1373380680.cms", GM, limit=25),
+    RSSConnector("BUSINESS_STANDARD", "Business Standard", "MAINSTREAM_FINANCIAL", 15,
+                 "https://www.business-standard.com/rss/markets-106.rss", MI),
+    RSSConnector("BS_COMPANIES", "Business Standard · Companies", "MAINSTREAM_FINANCIAL", 15,
+                 "https://www.business-standard.com/rss/companies-101.rss", MI),
+    RSSConnector("BS_ECONOMY", "Business Standard · Economy", "MAINSTREAM_FINANCIAL", 14,
+                 "https://www.business-standard.com/rss/economy-102.rss", GM, limit=20),
+    RSSConnector("MINT_MARKETS", "Mint · Markets", "MAINSTREAM_FINANCIAL", 15, "https://www.livemint.com/rss/markets", MI),
+    RSSConnector("MINT_COMPANIES", "Mint · Companies", "MAINSTREAM_FINANCIAL", 15, "https://www.livemint.com/rss/companies", MI),
+    RSSConnector("HBL_MARKETS", "BusinessLine · Markets", "MAINSTREAM_FINANCIAL", 14,
+                 "https://www.thehindubusinessline.com/markets/feeder/default.rss", MI, limit=40),
+    RSSConnector("HBL_COMPANIES", "BusinessLine · Companies", "MAINSTREAM_FINANCIAL", 14,
+                 "https://www.thehindubusinessline.com/companies/feeder/default.rss", MI, limit=40),
+    # NDTV Profit removed: its 'latest' feed mixes lifestyle stories with markets.
+    # Global macro & commodities
+    RSSConnector("GLOBAL_MACRO_FEED", "Global Macro Wire", "MAINSTREAM_FINANCIAL", 12,
+                 "https://news.google.com/rss/search?q=(Fed+OR+ECB+OR+%22central+bank%22+OR+crude+OR+OPEC+OR+gold+OR+tariffs)+when:2d&hl=en-US&gl=US&ceid=US:en",
+                 GM, limit=25, strip_publisher_suffix=True),
+    RSSConnector("OILPRICE", "OilPrice.com", "MAINSTREAM_FINANCIAL", 12, "https://oilprice.com/rss/main", GM, limit=15),
+    RSSConnector("INVESTING_COMMODITIES", "Investing.com · Commodities", "MAINSTREAM_FINANCIAL", 12,
+                 "https://www.investing.com/rss/news_11.rss", GM, limit=15),
 ]
+
+
+def fetch_all_parallel(max_workers: int = 8) -> List[Tuple[BaseConnector, List[Dict[str, Any]], int]]:
+    """Fetches every connector concurrently. Returns (connector, items, duration_ms)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run(conn: BaseConnector):
+        t0 = time.time()
+        try:
+            items = conn.fetch_articles()
+        except Exception as e:  # connectors already catch, this is a last resort
+            conn.last_error = str(e)
+            items = []
+        return conn, items, int((time.time() - t0) * 1000)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        return list(pool.map(run, ALL_CONNECTORS))

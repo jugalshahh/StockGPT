@@ -101,6 +101,8 @@ class StockAICopilot:
                 self.client = None
         # Simple circuit breaker: skip models that just failed with overload for a short time
         self._cooldown_until: Dict[str, float] = {}
+        # Answer cache: same question on the same candle within 2 minutes returns instantly (no API cost)
+        self._answer_cache: Dict[str, tuple] = {}
 
     # ------------------------------------------------------------------ helpers
 
@@ -295,10 +297,25 @@ class StockAICopilot:
             return {**base, "answer": self._offline_analysis(user_query, market_snapshot, reason, asked_patterns, asked_levels),
                     "source": "offline", "model": None}
 
+        import hashlib
+        last_bar = (market_snapshot.get("recent_candles") or [{}])[-1]
+        cache_key = hashlib.sha1(json.dumps([
+            market_snapshot.get("symbol"), market_snapshot.get("timeframe"), query_lower, last_bar,
+            [(t.get("role"), (t.get("content") or "")[:200]) for t in (conversation_history or [])[-MAX_HISTORY_TURNS:]],
+        ], default=str).encode()).hexdigest()
+        hit = self._answer_cache.get(cache_key)
+        if hit and time.time() - hit[0] < 120:
+            return {**base, **hit[1], "cached": True}
+
         try:
             contents = self._build_contents(user_query, context_payload, conversation_history)
             result = self._call_gemini(contents)
-            return {**base, "answer": result["text"], "source": "gemini", "model": result["model"]}
+            answer = {"answer": result["text"], "source": "gemini", "model": result["model"]}
+            self._answer_cache[cache_key] = (time.time(), answer)
+            if len(self._answer_cache) > 300:
+                for k in sorted(self._answer_cache, key=lambda k: self._answer_cache[k][0])[:100]:
+                    self._answer_cache.pop(k, None)
+            return {**base, **answer}
         except Exception as e:
             logger.error("All Gemini models failed: %s", e)
             reason = "busy"

@@ -13,10 +13,13 @@ import {
   DollarSign,
   TrendingUp,
   TrendingDown,
-  Sparkles
+  Sparkles,
+  BookOpen
 } from 'lucide-react';
-import { API_BASE_URL } from '../config';
+import { apiFetch } from '../api';
 import BottomAICopilotTab from './BottomAICopilotTab';
+import TradeJournalModal from './journal/TradeJournalModal';
+import JournalTab from './journal/JournalTab';
 
 export default function PositionsPanel({
   positions = [],
@@ -24,6 +27,7 @@ export default function PositionsPanel({
   trades = [],
   onExitPosition,
   onOrderCancelled,
+  onJournalSaved,
   activeTabOverride,
   onTabChange,
   symbol,
@@ -38,19 +42,16 @@ export default function PositionsPanel({
     if (onTabChange) onTabChange(tab);
   };
   const [selectedTradeReport, setSelectedTradeReport] = useState(null);
+  const [journalTrade, setJournalTrade] = useState(null);
+  const [journalRefresh, setJournalRefresh] = useState(0);
+  const [tradeScope, setTradeScope] = useState('all'); // all | current
+  const visibleTrades = tradeScope === 'current' ? trades.filter((t) => t.is_current_cycle !== false) : trades;
   const [cancellingId, setCancellingId] = useState(null);
 
   const handleCancelOrder = async (orderId) => {
     try {
       setCancellingId(orderId);
-      const res = await fetch(`${API_BASE_URL}/api/orders/${orderId}/cancel`, {
-        method: 'POST',
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        alert(data.detail || 'Failed to cancel order');
-        return;
-      }
+      await apiFetch(`/api/orders/${orderId}/cancel`, { method: 'POST' });
       if (onOrderCancelled) onOrderCancelled();
     } catch (e) {
       alert('Error cancelling order: ' + e.message);
@@ -133,7 +134,18 @@ export default function PositionsPanel({
             }`}
           >
             <FileText size={14} />
-            Trade Book & Tax Ledger ({trades.length})
+            Trade Book ({trades.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('journal')}
+            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+              activeTab === 'journal'
+                ? 'border-amber-500 text-amber-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BookOpen size={14} />
+            Journal
           </button>
           <button
             onClick={() => setActiveTab('copilot')}
@@ -149,7 +161,15 @@ export default function PositionsPanel({
         </div>
 
         <div className="text-[11px] font-mono text-slate-500 hidden sm:flex items-center gap-2">
-          <span>Click any trade to view complete audit report</span>
+          {activeTab === 'trades' ? (
+            <div className="flex items-center gap-1">
+              {[['all', 'Lifetime'], ['current', 'Since reset']].map(([k, l]) => (
+                <button key={k} onClick={() => setTradeScope(k)} className={`px-2 py-0.5 rounded border ${tradeScope === k ? 'border-blue-500 text-blue-300 bg-blue-500/10' : 'border-slate-700 text-slate-500 hover:text-slate-300'}`}>{l}</button>
+              ))}
+            </div>
+          ) : (
+            <span>Click any trade to view its full report</span>
+          )}
         </div>
       </div>
 
@@ -294,7 +314,7 @@ export default function PositionsPanel({
 
         {activeTab === 'trades' && (
           <div className="overflow-x-auto">
-            {trades.length === 0 ? (
+            {visibleTrades.length === 0 ? (
               <div className="text-center py-8 text-slate-500 text-xs">No executed trades logged yet.</div>
             ) : (
               <table className="w-full text-left text-xs font-mono">
@@ -308,15 +328,16 @@ export default function PositionsPanel({
                     <th className="py-2 px-3 text-right">Turnover</th>
                     <th className="py-2 px-3 text-right">Realized PnL</th>
                     <th className="py-2 px-3 text-right">Charges</th>
+                    <th className="py-2 px-3 text-center">Journal</th>
                     <th className="py-2 px-3 text-center">Report</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {trades.map((t) => {
+                  {visibleTrades.map((t) => {
                     const isPnlPositive = (t.realized_pnl || 0) >= 0;
                     return (
                       <tr key={t.id} className="hover:bg-slate-800/30 cursor-pointer" onClick={() => openTradeReport(t)}>
-                        <td className="py-2 px-3 text-slate-400">{new Date(t.timestamp).toLocaleTimeString('en-IN')}</td>
+                        <td className="py-2 px-3 text-slate-400 whitespace-nowrap">{new Date(t.timestamp).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' })}</td>
                         <td className="py-2 px-3 font-sans font-bold text-white">{t.symbol}</td>
                         <td className={`py-2 px-3 font-sans font-semibold ${t.order_type === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}`}>
                           {t.order_type}
@@ -340,6 +361,22 @@ export default function PositionsPanel({
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
+                              setJournalTrade(t);
+                            }}
+                            className={`px-2 py-0.5 rounded text-[10px] font-sans font-semibold transition-colors flex items-center gap-1 mx-auto border ${
+                              t.has_journal
+                                ? 'bg-amber-500/10 border-amber-600/50 text-amber-300 hover:bg-amber-600 hover:text-white'
+                                : 'border-slate-700 text-slate-400 hover:border-amber-500 hover:text-amber-300'
+                            }`}
+                            title={t.has_journal ? 'Edit journal entry' : 'Add a journal entry'}
+                          >
+                            <BookOpen size={11} /> {t.has_journal ? 'Edit' : 'Add'}
+                          </button>
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
                               openTradeReport(t);
                             }}
                             className="bg-blue-950/60 border border-blue-700/60 text-blue-400 hover:bg-blue-600 hover:text-white px-2 py-0.5 rounded text-[10px] font-sans font-semibold transition-colors flex items-center gap-1 mx-auto"
@@ -356,6 +393,10 @@ export default function PositionsPanel({
           </div>
         )}
 
+        {activeTab === 'journal' && (
+          <JournalTab trades={trades} onOpenJournal={setJournalTrade} refreshKey={journalRefresh} />
+        )}
+
         {activeTab === 'copilot' && (
           <div className="h-full">
             <BottomAICopilotTab
@@ -367,6 +408,17 @@ export default function PositionsPanel({
           </div>
         )}
       </div>
+
+      {journalTrade && (
+        <TradeJournalModal
+          trade={journalTrade}
+          onClose={() => setJournalTrade(null)}
+          onSaved={() => {
+            setJournalRefresh((n) => n + 1);
+            onJournalSaved?.();
+          }}
+        />
+      )}
 
       {/* Comprehensive Trade Report & Contract Note Modal */}
       {selectedTradeReport && (

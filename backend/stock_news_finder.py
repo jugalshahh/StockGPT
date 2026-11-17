@@ -372,7 +372,8 @@ class StockNewsFinder:
 
             # Step 3: LEVEL 2 - SECTOR-RELATED NEWS (Fallback)
             # Only reached if EXACT STOCK articles count is 0
-            sector_name = company.sector
+            from news_intel import normalise_sector
+            sector_name = normalise_sector(company.sector)
             sector_query = select(NewsArticle).where(NewsArticle.sector == sector_name)
             sector_query = self._apply_filters(sector_query, from_date, to_date, priority, sentiment)
             sector_query = sector_query.order_by(NewsArticle.published_at.desc())

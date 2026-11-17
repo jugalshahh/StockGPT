@@ -223,6 +223,7 @@ class PaperTradingEngine:
 
         # Record Trade
         trade = Trade(
+            account_cycle=user.account_cycle or 1,
             order_id=order.id,
             symbol=order.symbol,
             order_type=order.order_type,
@@ -297,6 +298,7 @@ class PaperTradingEngine:
 
         # Record Trade
         trade = Trade(
+            account_cycle=user.account_cycle or 1,
             order_id=order.id,
             symbol=order.symbol,
             order_type=order.order_type,
@@ -500,13 +502,15 @@ class PaperTradingEngine:
             if not user:
                 return
 
-            # Delete trades, orders, positions
-            for trade in sess.exec(select(Trade).where(Trade.user_id == user_id)).all():
-                sess.delete(trade)
-            for order in sess.exec(select(Order).where(Order.user_id == user_id)).all():
-                sess.delete(order)
+            # Trade history and journal entries are kept forever (lifetime record).
+            # Only open state is cleared: pending orders are cancelled and positions closed out.
+            for order in sess.exec(select(Order).where(Order.user_id == user_id, Order.status == OrderStatus.PENDING)).all():
+                order.status = OrderStatus.CANCELLED
+                order.rejection_reason = "Cancelled by account reset"
+                sess.add(order)
             for pos in sess.exec(select(Position).where(Position.user_id == user_id)).all():
                 sess.delete(pos)
+            user.account_cycle = (user.account_cycle or 1) + 1
 
             user.balance = initial_balance
             user.realized_pnl = 0.0

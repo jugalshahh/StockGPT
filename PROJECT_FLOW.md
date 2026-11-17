@@ -9,7 +9,7 @@
 - **Repository**: `https://github.com/jugalshahh/StockGPT.git` (`main` branch)
 - **Live Production URL**: `https://stockgpt-wd1p.onrender.com`
 - **Frontend Stack**: React 18, Vite, Tailwind CSS, Lucide Icons, Recharts
-- **Backend Stack**: FastAPI (Python 3.11+), SQLModel / SQLAlchemy, SQLite WAL mode, Uvicorn
+- **Backend Stack**: FastAPI (Python 3.11+), SQLModel / SQLAlchemy, **PostgreSQL in production via `DATABASE_URL`** (SQLite only for local dev), Uvicorn
 - **External Data Connectors**: Official NSE/BSE RSS, RBI, SEBI, PIB, Federal Reserve, ECB, GDELT DOC API, Business Standard, Economic Times.
 
 ---
@@ -84,11 +84,30 @@ Accessible via top navigation **"News & Screener"**:
 
 ---
 
-### C. Reliability
+### C. Accounts, Persistence & Trading Journal (`auth.py`, `routers/account.py`)
+- **Persistence**: production MUST set `DATABASE_URL` (Neon / Supabase / Render Postgres). Render's free disk is wiped on restart/redeploy — this is what previously deleted users and trades. `models.create_db_and_tables()` auto-adds missing columns on any DB.
+- **Auth**: signed Bearer tokens (`Authorization: Bearer v1.…`, 30 days; guests 2 days). Secret from `SECRET_KEY` or auto-generated and stored in `AppSetting`. Passwords: PBKDF2-SHA256; legacy sha256 hashes upgrade on login. Usernames are case-insensitive. No endpoint auto-creates users anymore.
+- **Guests**: real accounts flagged `is_guest`, purged server-side after 48h inactivity (not on tab close). Signing up while a guest carries trades over.
+- **Lifetime trades**: "Reset account" bumps `User.account_cycle`, cancels pending orders and clears positions — trades, orders and journal are never deleted. `GET /api/trades?scope=all|current`.
+- **Trading journal**: `TradeJournal` (setup, thesis, emotion, rating, followed_plan, mistakes, lessons, tags, notes) per trade. `GET/PUT/DELETE /api/journal/{trade_id}`, `GET /api/journal-stats` (P&L by setup / emotion / plan discipline). UI: Journal tab + Add/Edit button on every trade row.
+- **Safety**: market orders always fill at the live LTP; quotes Yahoo can't serve are flagged `price_unavailable` and orders/stop triggers refuse them.
+
+### D. Strategy Lab (`strategy/`, `routers/strategy.py`, `components/StrategyLab.jsx`)
+- Modes: 8 presets, a text **rule language** (`crossover(ema(close,20), ema(close,50)) and rsi(close,14) < 70`, parsed with `ast` + whitelist, no eval), and **uploaded Python** (`generate_signals(df)`), run in a sandboxed subprocess (import whitelist, AST checks, restricted builtins, 20s timeout, rlimits on Linux).
+- Engine: no look-ahead (signal at close → fill next open), long/short/both, SL / target / trailing / time exits, intraday square-off, slippage, Indian charges. Metrics: CAGR, Sharpe/Sortino (bar returns), max DD, profit factor, expectancy, exposure, buy & hold, monthly heatmap, trade CSV.
+- `POST /api/backtest/run`, `POST /api/backtest/validate`, `GET /api/backtest/catalogue`, saved strategies `GET/POST/DELETE /api/strategies`.
+
+### E. News Intelligence v2 (`news_connectors.py`, `news_intel.py`)
+- 17 sources fetched in parallel (~7s): NSE announcements, RBI, Fed, ECB, ET (markets/stocks/economy), Business Standard (markets/companies/economy), Mint (markets/companies), BusinessLine (markets/companies), Google News macro, OilPrice, Investing.com. Removed: BSE (bot-blocked), SEBI (empty feed), PIB (undated Hindi), NDTV Profit (lifestyle noise).
+- Word-boundary classification (old substring rules tagged "said"/"rail" as AI and "award" as WAR), phrase-aware sentiment, India + market relevance filter, entity extraction across the whole company master, NSE Nifty 500 industries pulled daily into `CompanyMetadata.sector`. Ranking applies live recency decay; articles older than 45 days are pruned. Stored articles are re-tagged once per `CLASSIFIER_VERSION`.
+- `GET /api/news/sectors` feeds the UI filter list (old hardcoded labels didn't match and returned nothing).
+
+### F. Reliability
 - `GET /api/health`: ultra-light liveness ping. `ServerStatusBanner.jsx` uses it to show a "waking up the server" banner on Render cold starts and refetches data once online.
 - News DB is warmed by a background thread on startup and refreshed every 10 min (`unified_news_pipeline.start_background_refresh`); disable with env `DISABLE_NEWS_REFRESH=1`.
 - Frontend keeps **one** persistent WebSocket with exponential backoff and updates subscriptions in place.
-- Watchlist falls back to last close prices when the market is closed.
+- Watchlist falls back to last close prices when the market is closed; unavailable symbols show N/A.
+- Candle cache per timeframe (20s–15min) and a 2-minute copilot answer cache.
 
 ## 4. Permanently Removed Features (DO NOT RE-ADD)
 - **IPO Section**: Removed entirely from both frontend and backend upon explicit user directive. Do not recreate IPO tables, IPO navigation tabs, or IPO endpoints.
@@ -118,10 +137,12 @@ cd frontend
 npm run dev
 ```
 
-### Testing Suite:
+### Testing Suite (47 tests):
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m unittest test_stock_news_finder.py
+.venv\Scripts\python.exe -m unittest test_account_flow          # own process: uses a throwaway DB
+.venv\Scripts\python.exe -m unittest test_strategy_engine test_news_intel test_stock_news_finder
+.venv\Scripts\python.exe -m pytest -q test_layer1.py test_layer2.py
 ```
 
 ### Building for Production:
@@ -143,11 +164,12 @@ npm run build
 | **2026-11-10** | `334b69a` | Added dedicated in-tab search bar, quick chips (`TCS`, `RELIANCE`, `HDFCBANK`, `ESDS`, etc.), and refined empty/fallback states. |
 | **2026-11-10** | Complete | Created dynamic documentation `PROJECT_FLOW.md` and committed to repository root. |
 | **2026-11-11** | Complete | Disabled simulator completely outside market hours: froze charts, stopped websocket tick drifting, updated status badge from 'SIMULATOR ACTIVE' to 'MARKET CLOSED'. |
-| **2026-11-17** | Current | AI Copilot overhaul: fixed production 503 "high demand" errors with model fallback + retry + instant offline analysis; chat memory; richer snapshot; faster replies (thinking budget cap); shared hook + safe Markdown renderer; Stop/Retry/Copy/Clear UX. Fixed undefined `logger` in main.py, slow first news request (background refresh + `.first()` checks), WebSocket connection leak/stale closures, watchlist `₹---` when market closed. Added `/api/health` + server wake-up banner. |
+| **2026-11-17** | Complete | AI Copilot overhaul: fixed production 503 "high demand" errors with model fallback + retry + instant offline analysis; chat memory; richer snapshot; faster replies (thinking budget cap); shared hook + safe Markdown renderer; Stop/Retry/Copy/Clear UX. Fixed undefined `logger` in main.py, slow first news request (background refresh + `.first()` checks), WebSocket connection leak/stale closures, watchlist `₹---` when market closed. Added `/api/health` + server wake-up banner. |
+| **2026-11-17** | Current | Postgres persistence + token auth (fixes lost logins/trades), lifetime trades, trading journal, Strategy Lab rebuild (rules + sandboxed Python, realistic engine), News v2 (17 parallel sources, accurate classifier, full-market entities), candle/copilot caching, fake-price trading guard, IPO code removed, hooks-order bugs fixed in AuthModal/OrderModal. |
 
 ---
 
 ## 8. Current State & Where to Resume
-- **Current State (2026-11-17)**: Copilot answers reliably even when Gemini is overloaded. Known data issue: Yahoo returns 404 for `TATAMOTORS.NS` (Tata Motors demerged in 2025) — the default watchlist symbol should be updated.
+- **Current State (2026-11-17)**: All features above implemented and tested (47 tests). **Deployment action required:** set `DATABASE_URL` on Render to a persistent Postgres, otherwise accounts are still wiped on restart. Existing users must log in once (old sessions had no token). `TATAMOTORS` replaced by `MARUTI` in default lists (Yahoo no longer serves it).
 - **Previous State**: Simulator is fully turned down when market is closed. When closed, backend does not drift prices or broadcast synthetic ticks, and frontend displays `MARKET CLOSED` with charts completely frozen to authentic closing levels. All 10 unit tests and 7 integration tests pass. Frontend builds cleanly.
 - **Rule for Future Sessions**: Before touching any code, read `PROJECT_FLOW.md`. After making any changes or removing features, log the update in Section 7 of `PROJECT_FLOW.md`.

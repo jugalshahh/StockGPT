@@ -12,7 +12,7 @@ import {
   Zap,
   ShieldCheck
 } from 'lucide-react';
-import { API_BASE_URL } from '../config';
+import { apiFetch, getToken, loadStoredUser } from '../api';
 
 export default function AuthModal({
   isOpen,
@@ -20,8 +20,6 @@ export default function AuthModal({
   guestUsernameToConvert = null,
   onClose = null
 }) {
-  if (!isOpen) return null;
-
   const [tab, setTab] = useState(guestUsernameToConvert ? 'convert' : 'login'); // 'login' | 'signup' | 'convert'
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -49,8 +47,7 @@ export default function AuthModal({
     setCheckingUsername(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/api/auth/check-username?username=${encodeURIComponent(trimmed)}`);
-        const data = await res.json();
+        const data = await apiFetch(`/api/auth/check-username?username=${encodeURIComponent(trimmed)}`, { auth: false });
         setUsernameAvailable(data.available);
         if (!data.available) {
           setErrorMsg(data.message || 'Username already registered');
@@ -67,6 +64,8 @@ export default function AuthModal({
     return () => clearTimeout(timer);
   }, [username, tab]);
 
+  if (!isOpen) return null;
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg('');
@@ -82,8 +81,12 @@ export default function AuthModal({
     }
 
     if (tab === 'signup' || tab === 'convert') {
-      if (password.length < 4) {
-        setErrorMsg('Password must be at least 4 characters');
+      if (cleanUsername.length < 3) {
+        setErrorMsg('Username must be at least 3 characters');
+        return;
+      }
+      if (password.length < 6) {
+        setErrorMsg('Password must be at least 6 characters');
         return;
       }
       if (password !== confirmPassword) {
@@ -100,52 +103,37 @@ export default function AuthModal({
 
     try {
       if (tab === 'login') {
-        const res = await fetch(`${API_BASE_URL}/api/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: cleanUsername, password })
+        const data = await apiFetch('/api/auth/login', {
+          method: 'POST', auth: false, body: { username: cleanUsername, password }
         });
-        const data = await res.json();
-        if (!res.ok) {
-          setErrorMsg(data.detail || 'Login failed');
-          return;
-        }
         onAuthSuccess(data.user, false);
       } else if (tab === 'signup') {
-        const res = await fetch(`${API_BASE_URL}/api/auth/signup`, {
+        // If currently a guest, carry their trades over into the new account
+        const current = loadStoredUser();
+        const data = await apiFetch('/api/auth/signup', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+          auth: false,
+          body: {
             username: cleanUsername,
             password,
-            initial_balance: initialBalance
-          })
+            initial_balance: initialBalance,
+            guest_token: current?.is_guest ? current.token : undefined
+          }
         });
-        const data = await res.json();
-        if (!res.ok) {
-          setErrorMsg(data.detail || 'Sign up failed');
-          return;
-        }
         onAuthSuccess(data.user, false);
       } else if (tab === 'convert') {
-        const res = await fetch(`${API_BASE_URL}/api/auth/convert-guest`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            guest_username: guestUsernameToConvert,
-            new_username: cleanUsername,
-            password
-          })
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          setErrorMsg(data.detail || 'Conversion failed');
+        if (!getToken()) {
+          setErrorMsg('Your guest session expired. Please sign up instead.');
+          setTab('signup');
           return;
         }
+        const data = await apiFetch('/api/auth/convert-guest', {
+          method: 'POST', body: { new_username: cleanUsername, password }
+        });
         onAuthSuccess(data.user, false);
       }
     } catch (err) {
-      setErrorMsg('Network error: ' + err.message);
+      setErrorMsg(err.message || 'Something went wrong');
     } finally {
       setLoading(false);
     }
@@ -155,19 +143,12 @@ export default function AuthModal({
     setLoading(true);
     setErrorMsg('');
     try {
-      const res = await fetch(`${API_BASE_URL}/api/auth/guest`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initial_balance: initialBalance })
+      const data = await apiFetch('/api/auth/guest', {
+        method: 'POST', auth: false, body: { initial_balance: initialBalance }
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.detail || 'Could not start guest session');
-        return;
-      }
       onAuthSuccess(data.user, true);
     } catch (err) {
-      setErrorMsg('Network error: ' + err.message);
+      setErrorMsg(err.message || 'Could not start guest session');
     } finally {
       setLoading(false);
     }

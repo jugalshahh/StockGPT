@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { X, ShieldAlert, ArrowUpRight, ArrowDownRight, Info } from 'lucide-react';
-import { API_BASE_URL } from '../config';
+import { apiFetch } from '../api';
 
 export default function OrderModal({
   isOpen,
@@ -13,9 +13,7 @@ export default function OrderModal({
   initialQuantity = 10,
   userPositions = [],
   onOrderPlaced,
-  username = 'trader'
 }) {
-  if (!isOpen) return null;
 
   const [orderType, setOrderType] = useState(defaultAction); // BUY or SELL
   const [productType, setProductType] = useState(initialProductType); // CNC or MIS
@@ -131,7 +129,6 @@ export default function OrderModal({
         price: orderCategory === 'MARKET' ? null : Number(limitPrice),
         product_type: productType,
         category: orderCategory,
-        username: username,
       };
 
       if (enableStoploss && stoplossPrice) {
@@ -141,16 +138,7 @@ export default function OrderModal({
         payload.target_price = Number(targetPrice);
       }
 
-      const res = await fetch(`${API_BASE_URL}/api/orders`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || 'Order execution failed');
-      }
+      const data = await apiFetch('/api/orders', { method: 'POST', body: payload });
 
       onOrderPlaced(data.order);
       onClose();
@@ -160,6 +148,9 @@ export default function OrderModal({
       setLoading(false);
     }
   };
+
+  // Early return only after all hooks have run (rules of hooks)
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">

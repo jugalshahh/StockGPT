@@ -1,407 +1,394 @@
-import React, { useState } from 'react';
-import { Play, TrendingUp, TrendingDown, Percent, Award, ShieldAlert, Activity, ArrowUpRight, ArrowDownRight, Layers, Sliders } from 'lucide-react';
-import { API_BASE_URL } from '../config';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity, Play, X, Code2, ListChecks, Sparkles, Upload, FileCode, CheckCircle2, AlertTriangle,
+  Loader2, Save, Trash2, BookMarked, ChevronDown, ChevronRight, RotateCcw
+} from 'lucide-react';
+import { apiFetch, getToken } from '../api';
+import StockSearchAutocomplete from './StockSearchAutocomplete';
+import BacktestResults from './strategy-lab/BacktestResults';
+
+const DEFAULT_SETTINGS = {
+  initial_capital: 100000,
+  position_size_pct: 95,
+  direction: 'long',
+  stop_loss_pct: 0,
+  take_profit_pct: 0,
+  trailing_stop_pct: 0,
+  slippage_bps: 5,
+  max_bars_in_trade: 0,
+  intraday: false
+};
+
+const EXAMPLES = [
+  { label: 'EMA cross + RSI filter', entry: 'crossover(ema(close, 20), ema(close, 50)) and rsi(close, 14) < 70', exit: 'crossunder(ema(close, 20), ema(close, 50))' },
+  { label: 'Breakout with volume', entry: 'close > prev(highest(high, 20)) and volume > 1.5 * sma(volume, 20)', exit: 'close < ema(close, 20)' },
+  { label: 'Oversold bounce in uptrend', entry: 'close > sma(close, 200) and crossover(rsi(close, 14), 30)', exit: 'rsi(close, 14) > 65' },
+  { label: 'VWAP reclaim (intraday)', entry: 'crossover(close, vwap(high, low, close, volume)) and adx(high, low, close) > 20', exit: 'crossunder(close, vwap(high, low, close, volume))' }
+];
+
+const inputCls = 'w-full bg-dark-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500';
+const labelCls = 'text-[10px] uppercase tracking-wider text-slate-400 font-semibold block mb-1';
+
+function NumField({ label, value, onChange, step = 1, min = 0, suffix, hint }) {
+  return (
+    <label className="block" title={hint}>
+      <span className={labelCls}>{label}</span>
+      <div className="relative">
+        <input type="number" className={inputCls} value={value} step={step} min={min} onChange={(e) => onChange(e.target.value === '' ? 0 : Number(e.target.value))} />
+        {suffix && <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-500">{suffix}</span>}
+      </div>
+    </label>
+  );
+}
+
+function ValidationBadge({ state }) {
+  if (!state) return null;
+  if (state.checking) return <span className="flex items-center gap-1 text-[10px] text-slate-400"><Loader2 size={11} className="animate-spin" /> checking</span>;
+  if (state.valid) return <span className="flex items-center gap-1 text-[10px] text-emerald-400"><CheckCircle2 size={11} /> valid</span>;
+  return <span className="flex items-start gap-1 text-[10px] text-rose-300"><AlertTriangle size={11} className="mt-px shrink-0" /> {state.error}</span>;
+}
 
 export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose }) {
+  const [catalogue, setCatalogue] = useState(null);
+  const [mode, setMode] = useState('preset'); // preset | rules | python
   const [symbol, setSymbol] = useState(activeSymbol);
-  const [strategy, setStrategy] = useState('EMA_CROSS');
-  const [interval, setInterval] = useState('1d');
-  const [period, setPeriod] = useState('1y');
-  const [capital, setCapital] = useState(100000);
-
-  // Strategy Params
-  const [fastPeriod, setFastPeriod] = useState(9);
-  const [slowPeriod, setSlowPeriod] = useState(21);
-  const [rsiPeriod, setRsiPeriod] = useState(14);
-  const [rsiOversold, setRsiOversold] = useState(30);
-  const [rsiOverbought, setRsiOverbought] = useState(70);
-  const [breakoutLookback, setBreakoutLookback] = useState(20);
-
+  const [barInterval, setBarInterval] = useState('1d');
+  const [period, setPeriod] = useState('2y');
+  const [preset, setPreset] = useState('EMA_CROSS');
+  const [entryRule, setEntryRule] = useState(EXAMPLES[0].entry);
+  const [exitRule, setExitRule] = useState(EXAMPLES[0].exit);
+  const [shortEntry, setShortEntry] = useState('');
+  const [shortExit, setShortExit] = useState('');
+  const [code, setCode] = useState('');
+  const [fileName, setFileName] = useState('');
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [showRef, setShowRef] = useState(false);
+  const [validation, setValidation] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [results, setResults] = useState(null);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState(null);
+  const [saved, setSaved] = useState([]);
+  const [saveName, setSaveName] = useState('');
+  const fileRef = useRef(null);
+  const lastFocused = useRef('entry');
+  const isLoggedIn = Boolean(getToken());
 
-  const handleRunBacktest = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    setErrorMsg('');
+  const setS = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
 
-    const params = {};
-    if (strategy === 'EMA_CROSS') {
-      params.fast_period = Number(fastPeriod);
-      params.slow_period = Number(slowPeriod);
-    } else if (strategy === 'RSI') {
-      params.rsi_period = Number(rsiPeriod);
-      params.oversold = Number(rsiOversold);
-      params.overbought = Number(rsiOverbought);
-    } else if (strategy === 'BREAKOUT') {
-      params.lookback = Number(breakoutLookback);
-    }
+  useEffect(() => {
+    apiFetch('/api/backtest/catalogue', { auth: false })
+      .then((c) => {
+        setCatalogue(c);
+        setCode((prev) => prev || c.python_template);
+      })
+      .catch((e) => setError(e.message));
+    if (getToken()) apiFetch('/api/strategies').then(setSaved).catch(() => {});
+  }, []);
 
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/backtest/run`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          symbol: symbol.toUpperCase().trim(),
-          strategy,
-          interval,
-          period,
-          initial_capital: Number(capital),
-          params,
-        }),
-      });
+  useEffect(() => {
+    const onKey = (e) => e.key === 'Escape' && onClose?.();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(json.detail || 'Backtest failed');
+  // Debounced live validation for rules / python
+  useEffect(() => {
+    if (mode === 'preset') { setValidation(null); return; }
+    setValidation({ checking: true });
+    const t = setTimeout(async () => {
+      try {
+        const body = mode === 'python' ? { mode, code } : { mode, entry_rule: entryRule, exit_rule: exitRule };
+        setValidation(await apiFetch('/api/backtest/validate', { method: 'POST', body, auth: false }));
+      } catch (e) {
+        setValidation({ valid: false, error: e.message });
       }
-      setResults(json.data);
-    } catch (err) {
-      setErrorMsg(err.message);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [mode, entryRule, exitRule, code]);
+
+  const run = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const body = { symbol: symbol.trim().toUpperCase(), interval: barInterval, period, mode, settings };
+      if (mode === 'preset') body.preset = preset;
+      if (mode === 'rules') Object.assign(body, { entry_rule: entryRule, exit_rule: exitRule, short_entry_rule: shortEntry, short_exit_rule: shortExit });
+      if (mode === 'python') body.code = code;
+      const res = await apiFetch('/api/backtest/run', { method: 'POST', body, auth: false, timeoutMs: 90000 });
+      setResult(res.data);
+    } catch (e) {
+      setError(e.message);
     } finally {
       setLoading(false);
     }
   };
 
+  const onUpload = (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    if (!f.name.endsWith('.py')) { setError('Please upload a .py file.'); return; }
+    if (f.size > 20000) { setError('Script is larger than 20 KB.'); return; }
+    const reader = new FileReader();
+    reader.onload = () => { setCode(String(reader.result)); setFileName(f.name); setMode('python'); };
+    reader.readAsText(f);
+    e.target.value = '';
+  };
+
+  const insertFn = (sig) => {
+    const snippet = sig.split(' ')[0].replace(/=\d+(\.\d+)?/g, '');
+    const setter = lastFocused.current === 'exit' ? setExitRule : setEntryRule;
+    setter((v) => (v ? `${v} and ${snippet}` : snippet));
+  };
+
+  const saveStrategy = async () => {
+    const name = saveName.trim();
+    if (!name) { setError('Name your strategy before saving.'); return; }
+    try {
+      await apiFetch('/api/strategies', {
+        method: 'POST',
+        body: { name, kind: mode === 'python' ? 'python' : 'rules', entry_rule: entryRule, exit_rule: exitRule, code: mode === 'python' ? code : '', settings }
+      });
+      setSaved(await apiFetch('/api/strategies'));
+      setSaveName('');
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const loadStrategy = (s) => {
+    setMode(s.kind === 'python' ? 'python' : 'rules');
+    if (s.kind === 'python') setCode(s.code); else { setEntryRule(s.entry_rule); setExitRule(s.exit_rule); }
+    setSettings({ ...DEFAULT_SETTINGS, ...(s.settings || {}) });
+    setSaveName(s.name);
+  };
+
+  const deleteStrategy = async (id) => {
+    if (!window.confirm('Delete this saved strategy?')) return;
+    await apiFetch(`/api/strategies/${id}`, { method: 'DELETE' }).catch(() => {});
+    setSaved((x) => x.filter((s) => s.id !== id));
+  };
+
+  const presetObj = catalogue?.presets.find((p) => p.id === preset);
+  const canRun = !loading && symbol.trim() && (mode === 'preset' || validation?.valid !== false);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-      <div className="bg-dark-800 border border-slate-700 w-full max-w-5xl max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-stretch justify-center p-0 md:p-4">
+      <div role="dialog" aria-label="Strategy Lab" className="bg-dark-800 border border-slate-700 w-full max-w-7xl md:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700 bg-dark-900 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white">
-              <Activity size={18} />
-            </div>
-            <div>
-              <h2 className="font-bold text-base text-white tracking-tight">Strategy Backtesting Lab</h2>
-              <p className="text-xs text-slate-400">Test quantitative trading strategies with realistic Indian taxes & STT</p>
-            </div>
+        <div className="flex items-center gap-3 px-5 py-3 border-b border-slate-700 bg-dark-900 shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white"><Activity size={17} /></div>
+          <div className="flex-1 min-w-0">
+            <h2 className="font-bold text-sm text-white">Strategy Lab</h2>
+            <p className="text-[11px] text-slate-400 truncate">Write rules in plain text or upload a Python script — backtested with no look-ahead, Indian charges and slippage.</p>
           </div>
-          <button
-            onClick={onClose}
-            className="text-slate-400 hover:text-white px-3 py-1.5 rounded-lg hover:bg-slate-800 text-xs font-semibold"
-          >
-            Close ✕
-          </button>
+          <button onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800" aria-label="Close"><X size={17} /></button>
         </div>
 
-        {/* Body (Scrollable) */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* Controls Bar */}
-          <form onSubmit={handleRunBacktest} className="bg-dark-900/80 border border-slate-800 rounded-xl p-4 space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
-              {/* Stock Symbol */}
-              <div>
-                <label className="text-[11px] text-slate-400 font-medium block mb-1">Symbol</label>
-                <input
-                  type="text"
-                  value={symbol}
-                  onChange={(e) => setSymbol(e.target.value.toUpperCase())}
-                  className="w-full bg-dark-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono uppercase focus:outline-none focus:border-blue-500"
-                  placeholder="RELIANCE"
-                />
+        <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+          {/* ---------------- Config panel ---------------- */}
+          <div className="lg:w-[420px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800 overflow-y-auto p-4 space-y-4 bg-dark-900/40">
+            {/* Market */}
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-3">
+                <span className={labelCls}>Symbol</span>
+                <StockSearchAutocomplete value={symbol} onChange={(v) => setSymbol(v.toUpperCase())} onSelect={(s) => setSymbol((s.symbol || s).toUpperCase())} placeholder="e.g. RELIANCE" />
               </div>
-
-              {/* Strategy */}
-              <div>
-                <label className="text-[11px] text-slate-400 font-medium block mb-1">Strategy</label>
-                <select
-                  value={strategy}
-                  onChange={(e) => setStrategy(e.target.value)}
-                  className="w-full bg-dark-800 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                >
-                  <option value="EMA_CROSS">EMA Crossover</option>
-                  <option value="RSI">RSI Reversion</option>
-                  <option value="BREAKOUT">Donchian Breakout</option>
+              <label className="col-span-1">
+                <span className={labelCls}>Timeframe</span>
+                <select className={inputCls} value={barInterval} onChange={(e) => setBarInterval(e.target.value)}>
+                  {(catalogue?.intervals || ['5m', '15m', '30m', '1h', '1d', '1wk']).map((i) => <option key={i} value={i}>{i}</option>)}
                 </select>
-              </div>
-
-              {/* Timeframe */}
-              <div>
-                <label className="text-[11px] text-slate-400 font-medium block mb-1">Timeframe</label>
-                <select
-                  value={interval}
-                  onChange={(e) => setInterval(e.target.value)}
-                  className="w-full bg-dark-800 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500 font-mono"
-                >
-                  <option value="1d">1 Day</option>
-                  <option value="1h">1 Hour</option>
-                  <option value="15m">15 Min</option>
-                  <option value="5m">5 Min</option>
+              </label>
+              <label className="col-span-1">
+                <span className={labelCls}>Period</span>
+                <select className={inputCls} value={period} onChange={(e) => setPeriod(e.target.value)}>
+                  {(catalogue?.periods || ['1y', '2y', '5y']).map((p) => <option key={p} value={p}>{p}</option>)}
                 </select>
-              </div>
-
-              {/* Period */}
-              <div>
-                <label className="text-[11px] text-slate-400 font-medium block mb-1">Period</label>
-                <select
-                  value={period}
-                  onChange={(e) => setPeriod(e.target.value)}
-                  className="w-full bg-dark-800 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500 font-mono"
-                >
-                  <option value="1mo">1 Month</option>
-                  <option value="3mo">3 Months</option>
-                  <option value="6mo">6 Months</option>
-                  <option value="1y">1 Year</option>
-                  <option value="2y">2 Years</option>
+              </label>
+              <label className="col-span-1">
+                <span className={labelCls}>Direction</span>
+                <select className={inputCls} value={settings.direction} onChange={(e) => setS('direction', e.target.value)}>
+                  <option value="long">Long only</option>
+                  <option value="short">Short only</option>
+                  <option value="both">Long & short</option>
                 </select>
-              </div>
+              </label>
+            </div>
 
-              {/* Initial Capital */}
-              <div>
-                <label className="text-[11px] text-slate-400 font-medium block mb-1">Capital (₹)</label>
-                <input
-                  type="number"
-                  value={capital}
-                  onChange={(e) => setCapital(Math.max(1000, Number(e.target.value)))}
-                  className="w-full bg-dark-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              {/* Run Button */}
-              <div className="flex items-end">
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs py-2 rounded-lg flex items-center justify-center gap-1.5 shadow-lg shadow-blue-900/40 transition-all disabled:opacity-50"
-                >
-                  <Play size={14} /> {loading ? 'TESTING...' : 'RUN TEST'}
+            {/* Mode tabs */}
+            <div className="grid grid-cols-3 gap-1 bg-dark-950 p-1 rounded-lg border border-slate-800">
+              {[['preset', 'Presets', Sparkles], ['rules', 'Rule builder', ListChecks], ['python', 'Python', Code2]].map(([k, l, Icon]) => (
+                <button key={k} onClick={() => setMode(k)} className={`flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${mode === k ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}>
+                  <Icon size={13} /> {l}
                 </button>
-              </div>
+              ))}
             </div>
 
-            {/* Strategy Specific Parameter Row */}
-            <div className="flex items-center gap-4 pt-2 border-t border-slate-800 text-xs">
-              <span className="text-slate-500 flex items-center gap-1">
-                <Sliders size={13} /> Parameters:
-              </span>
-              {strategy === 'EMA_CROSS' && (
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-slate-400">Fast EMA:</span>
-                    <input
-                      type="number"
-                      value={fastPeriod}
-                      onChange={(e) => setFastPeriod(Number(e.target.value))}
-                      className="w-14 bg-dark-800 border border-slate-700 rounded px-1.5 py-0.5 text-white font-mono text-center"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-slate-400">Slow EMA:</span>
-                    <input
-                      type="number"
-                      value={slowPeriod}
-                      onChange={(e) => setSlowPeriod(Number(e.target.value))}
-                      className="w-14 bg-dark-800 border border-slate-700 rounded px-1.5 py-0.5 text-white font-mono text-center"
-                    />
-                  </div>
+            {mode === 'preset' && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(catalogue?.presets || []).map((p) => (
+                    <button key={p.id} onClick={() => setPreset(p.id)} className={`text-left px-2.5 py-2 rounded-lg border text-[11px] transition-colors ${preset === p.id ? 'border-blue-500 bg-blue-500/10 text-white' : 'border-slate-800 text-slate-300 hover:border-slate-600'}`}>{p.label}</button>
+                  ))}
                 </div>
-              )}
+                {presetObj && (
+                  <div className="text-[10px] font-mono bg-dark-950 border border-slate-800 rounded-lg p-2 space-y-1 text-slate-400">
+                    <div><span className="text-emerald-400">entry:</span> {presetObj.entry}</div>
+                    <div><span className="text-rose-400">exit:</span> {presetObj.exit}</div>
+                    <button onClick={() => { setEntryRule(presetObj.entry); setExitRule(presetObj.exit); setMode('rules'); }} className="text-blue-400 hover:text-blue-300 font-sans">Customise these rules →</button>
+                  </div>
+                )}
+              </div>
+            )}
 
-              {strategy === 'RSI' && (
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-slate-400">Period:</span>
-                    <input
-                      type="number"
-                      value={rsiPeriod}
-                      onChange={(e) => setRsiPeriod(Number(e.target.value))}
-                      className="w-14 bg-dark-800 border border-slate-700 rounded px-1.5 py-0.5 text-white font-mono text-center"
-                    />
+            {mode === 'rules' && (
+              <div className="space-y-2.5">
+                <label className="block">
+                  <span className={labelCls}><span className="text-emerald-400">Enter long when</span></span>
+                  <textarea rows={2} spellCheck={false} onFocus={() => (lastFocused.current = 'entry')} className={`${inputCls} font-mono`} value={entryRule} onChange={(e) => setEntryRule(e.target.value)} />
+                </label>
+                <label className="block">
+                  <span className={labelCls}><span className="text-rose-400">Exit when</span> <span className="normal-case text-slate-500">(optional if you set a stop/target)</span></span>
+                  <textarea rows={2} spellCheck={false} onFocus={() => (lastFocused.current = 'exit')} className={`${inputCls} font-mono`} value={exitRule} onChange={(e) => setExitRule(e.target.value)} />
+                </label>
+                {settings.direction === 'both' && (
+                  <div className="grid grid-cols-1 gap-2">
+                    <label className="block">
+                      <span className={labelCls}>Enter short when <span className="normal-case text-slate-500">(blank = mirror of exit)</span></span>
+                      <textarea rows={1} spellCheck={false} className={`${inputCls} font-mono`} value={shortEntry} onChange={(e) => setShortEntry(e.target.value)} />
+                    </label>
+                    <label className="block">
+                      <span className={labelCls}>Cover short when</span>
+                      <textarea rows={1} spellCheck={false} className={`${inputCls} font-mono`} value={shortExit} onChange={(e) => setShortExit(e.target.value)} />
+                    </label>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-slate-400">Oversold (Buy):</span>
-                    <input
-                      type="number"
-                      value={rsiOversold}
-                      onChange={(e) => setRsiOversold(Number(e.target.value))}
-                      className="w-14 bg-dark-800 border border-slate-700 rounded px-1.5 py-0.5 text-white font-mono text-center"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-slate-400">Overbought (Sell):</span>
-                    <input
-                      type="number"
-                      value={rsiOverbought}
-                      onChange={(e) => setRsiOverbought(Number(e.target.value))}
-                      className="w-14 bg-dark-800 border border-slate-700 rounded px-1.5 py-0.5 text-white font-mono text-center"
-                    />
-                  </div>
+                )}
+                <ValidationBadge state={validation} />
+                <div className="flex flex-wrap gap-1">
+                  {EXAMPLES.map((ex) => (
+                    <button key={ex.label} onClick={() => { setEntryRule(ex.entry); setExitRule(ex.exit); }} className="px-2 py-0.5 rounded-full border border-slate-700 text-[10px] text-slate-300 hover:border-blue-500 hover:text-white">{ex.label}</button>
+                  ))}
                 </div>
-              )}
+                <button onClick={() => setShowRef((v) => !v)} className="flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300">
+                  {showRef ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Function reference (click to insert)
+                </button>
+                {showRef && catalogue && (
+                  <div className="bg-dark-950 border border-slate-800 rounded-lg p-2 max-h-56 overflow-y-auto space-y-0.5">
+                    <div className="text-[10px] text-slate-500 mb-1">Variables: {catalogue.variables.join(', ')} · Operators: {catalogue.operators.join(' ')}</div>
+                    {catalogue.functions.map((f) => (
+                      <button key={f.name} onClick={() => insertFn(f.signature)} className="block w-full text-left text-[10px] font-mono text-slate-300 hover:text-white hover:bg-slate-800/60 rounded px-1 py-0.5">{f.signature}</button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
-              {strategy === 'BREAKOUT' && (
+            {mode === 'python' && (
+              <div className="space-y-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-slate-400">Channel Lookback (Bars):</span>
-                  <input
-                    type="number"
-                    value={breakoutLookback}
-                    onChange={(e) => setBreakoutLookback(Number(e.target.value))}
-                    className="w-16 bg-dark-800 border border-slate-700 rounded px-1.5 py-0.5 text-white font-mono text-center"
-                  />
+                  <button onClick={() => fileRef.current?.click()} className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 text-[11px] text-slate-200 hover:border-blue-500"><Upload size={12} /> Upload .py</button>
+                  <button onClick={() => { setCode(catalogue?.python_template || ''); setFileName(''); }} className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 text-[11px] text-slate-300 hover:border-blue-500"><RotateCcw size={12} /> Template</button>
+                  {fileName && <span className="flex items-center gap-1 text-[10px] text-slate-400 truncate"><FileCode size={11} /> {fileName}</span>}
+                  <input ref={fileRef} type="file" accept=".py,text/x-python" className="hidden" onChange={onUpload} />
                 </div>
-              )}
-            </div>
-          </form>
-
-          {errorMsg && (
-            <div className="p-3 bg-rose-950/60 border border-rose-800 text-rose-300 text-xs rounded-lg flex items-center gap-2">
-              <ShieldAlert size={16} />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {/* Results Display */}
-          {results && (
-            <div className="space-y-6">
-              {/* Metric Cards Grid */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                {/* Total Net Profit */}
-                <div className="bg-dark-900 border border-slate-800 rounded-xl p-4">
-                  <div className="text-slate-400 text-xs font-medium uppercase tracking-wider">Net Return</div>
-                  <div className={`text-xl font-bold font-mono mt-1 ${results.total_net_profit >= 0 ? 'text-trade-green' : 'text-trade-red'}`}>
-                    {results.total_net_profit >= 0 ? '+' : ''}₹{results.total_net_profit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                  </div>
-                  <div className="text-xs text-slate-400 font-mono mt-0.5">
-                    {results.total_return_pct >= 0 ? '+' : ''}{results.total_return_pct}% on capital
-                  </div>
-                </div>
-
-                {/* Win Rate */}
-                <div className="bg-dark-900 border border-slate-800 rounded-xl p-4">
-                  <div className="text-slate-400 text-xs font-medium uppercase tracking-wider">Win Rate</div>
-                  <div className="text-xl font-bold font-mono mt-1 text-white">
-                    {results.win_rate}%
-                  </div>
-                  <div className="text-xs text-slate-400 font-mono mt-0.5">
-                    {results.winning_trades}W / {results.losing_trades}L ({results.total_trades} trades)
-                  </div>
-                </div>
-
-                {/* Profit Factor */}
-                <div className="bg-dark-900 border border-slate-800 rounded-xl p-4">
-                  <div className="text-slate-400 text-xs font-medium uppercase tracking-wider">Profit Factor</div>
-                  <div className="text-xl font-bold font-mono mt-1 text-blue-400">
-                    {results.profit_factor}
-                  </div>
-                  <div className="text-xs text-slate-400 font-mono mt-0.5">
-                    Sharpe: {results.sharpe_ratio}
-                  </div>
-                </div>
-
-                {/* Max Drawdown */}
-                <div className="bg-dark-900 border border-slate-800 rounded-xl p-4">
-                  <div className="text-slate-400 text-xs font-medium uppercase tracking-wider">Max Drawdown</div>
-                  <div className="text-xl font-bold font-mono mt-1 text-rose-400">
-                    -{results.max_drawdown_pct}%
-                  </div>
-                  <div className="text-xs text-slate-400 font-mono mt-0.5">
-                    Peak-to-trough risk
-                  </div>
-                </div>
+                <textarea
+                  rows={16}
+                  spellCheck={false}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Tab') {
+                      e.preventDefault();
+                      const el = e.target;
+                      const { selectionStart: s0, selectionEnd: s1 } = el;
+                      const next = code.slice(0, s0) + '    ' + code.slice(s1);
+                      setCode(next);
+                      requestAnimationFrame(() => { el.selectionStart = el.selectionEnd = s0 + 4; });
+                    }
+                  }}
+                  className={`${inputCls} font-mono text-[11px] leading-relaxed`}
+                />
+                <ValidationBadge state={validation} />
+                <p className="text-[10px] text-slate-500 leading-relaxed">
+                  Define <code className="text-cyan-300">generate_signals(df)</code>. Allowed imports: numpy, pandas, math, statistics. Helpers are available as <code className="text-cyan-300">ta</code>. Scripts run in an isolated sandbox with a 20s limit — file, network and OS access are blocked.
+                </p>
               </div>
+            )}
 
-              {/* Equity Curve SVG Sparkline */}
-              {results.equity_curve && results.equity_curve.length > 1 && (
-                <div className="bg-dark-900 border border-slate-800 rounded-xl p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-white">Portfolio Equity Curve</span>
-                    <span className="font-mono text-slate-400">
-                      Final: ₹{results.final_capital.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                    </span>
-                  </div>
-
-                  <div className="h-32 w-full pt-2">
-                    {(() => {
-                      const data = results.equity_curve;
-                      const equities = data.map((d) => d.equity);
-                      const minEq = Math.min(...equities);
-                      const maxEq = Math.max(...equities);
-                      const range = maxEq - minEq || 1;
-                      const h = 100;
-                      const w = 800;
-
-                      const points = data
-                        .map((d, i) => {
-                          const x = (i / (data.length - 1)) * w;
-                          const y = h - ((d.equity - minEq) / range) * (h - 10) - 5;
-                          return `${x.toFixed(1)},${y.toFixed(1)}`;
-                        })
-                        .join(' ');
-
-                      const isPositive = results.total_net_profit >= 0;
-                      const strokeColor = isPositive ? '#089981' : '#f23645';
-
-                      return (
-                        <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-full overflow-visible">
-                          <polyline
-                            fill="none"
-                            stroke={strokeColor}
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            points={points}
-                          />
-                        </svg>
-                      );
-                    })()}
-                  </div>
-                </div>
-              )}
-
-              {/* Trade Log Table */}
-              <div className="bg-dark-900 border border-slate-800 rounded-xl overflow-hidden">
-                <div className="p-3 border-b border-slate-800 flex justify-between items-center text-xs">
-                  <span className="font-bold text-white">Chronological Trade Log ({results.trades.length} Trades)</span>
-                  <span className="text-[11px] text-slate-400">Includes STT, GST, SEBI & Brokerage</span>
-                </div>
-
-                <div className="overflow-x-auto max-h-64">
-                  {results.trades.length === 0 ? (
-                    <div className="p-6 text-center text-slate-500 text-xs">No trades triggered with current parameters.</div>
-                  ) : (
-                    <table className="w-full text-left text-xs font-mono">
-                      <thead className="text-[10px] font-sans uppercase text-slate-400 bg-dark-800/80 sticky top-0">
-                        <tr>
-                          <th className="py-2 px-3">Entry Time</th>
-                          <th className="py-2 px-3">Exit Time</th>
-                          <th className="py-2 px-3 text-right">Qty</th>
-                          <th className="py-2 px-3 text-right">Entry (₹)</th>
-                          <th className="py-2 px-3 text-right">Exit (₹)</th>
-                          <th className="py-2 px-3 text-right">Taxes (₹)</th>
-                          <th className="py-2 px-3 text-right">Net PnL</th>
-                          <th className="py-2 px-3 text-center">Result</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/60">
-                        {results.trades.map((t, idx) => (
-                          <tr key={idx} className="hover:bg-slate-800/30">
-                            <td className="py-2 px-3 text-slate-400 font-sans">{t.entry_time}</td>
-                            <td className="py-2 px-3 text-slate-400 font-sans">{t.exit_time}</td>
-                            <td className="py-2 px-3 text-right text-slate-200">{t.quantity}</td>
-                            <td className="py-2 px-3 text-right text-slate-200">₹{t.entry_price.toFixed(2)}</td>
-                            <td className="py-2 px-3 text-right text-slate-200">₹{t.exit_price.toFixed(2)}</td>
-                            <td className="py-2 px-3 text-right text-slate-400">₹{t.charges.toFixed(2)}</td>
-                            <td className={`py-2 px-3 text-right font-bold ${t.net_pnl >= 0 ? 'text-trade-green' : 'text-trade-red'}`}>
-                              {t.net_pnl >= 0 ? '+' : ''}₹{t.net_pnl.toFixed(2)} ({t.pnl_percentage}%)
-                            </td>
-                            <td className="py-2 px-3 text-center font-sans">
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                t.result === 'WIN' ? 'bg-emerald-950 text-emerald-400' : 'bg-rose-950 text-rose-400'
-                              }`}>
-                                {t.result}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
+            {/* Risk & sizing */}
+            <div className="border-t border-slate-800 pt-3">
+              <div className="text-[11px] font-semibold text-slate-200 mb-2">Risk, sizing & costs</div>
+              <div className="grid grid-cols-3 gap-2">
+                <NumField label="Capital" value={settings.initial_capital} step={10000} onChange={(v) => setS('initial_capital', v)} suffix="₹" />
+                <NumField label="Size / trade" value={settings.position_size_pct} onChange={(v) => setS('position_size_pct', v)} suffix="%" hint="% of current equity per position" />
+                <NumField label="Slippage" value={settings.slippage_bps} onChange={(v) => setS('slippage_bps', v)} suffix="bps" hint="Basis points per fill (5 = 0.05%)" />
+                <NumField label="Stop loss" value={settings.stop_loss_pct} step={0.5} onChange={(v) => setS('stop_loss_pct', v)} suffix="%" />
+                <NumField label="Target" value={settings.take_profit_pct} step={0.5} onChange={(v) => setS('take_profit_pct', v)} suffix="%" />
+                <NumField label="Trailing" value={settings.trailing_stop_pct} step={0.5} onChange={(v) => setS('trailing_stop_pct', v)} suffix="%" />
+                <NumField label="Max bars" value={settings.max_bars_in_trade} onChange={(v) => setS('max_bars_in_trade', v)} hint="Exit after N bars (0 = off)" />
+                <label className="col-span-2 flex items-center gap-2 text-[11px] text-slate-300 mt-4">
+                  <input type="checkbox" checked={settings.intraday} onChange={(e) => setS('intraday', e.target.checked)} className="accent-blue-600" />
+                  Square off at session end (intraday)
+                </label>
               </div>
             </div>
-          )}
+
+            {/* Saved strategies */}
+            {mode !== 'preset' && (
+              <div className="border-t border-slate-800 pt-3 space-y-2">
+                <div className="text-[11px] font-semibold text-slate-200 flex items-center gap-1"><BookMarked size={12} /> My strategies</div>
+                {isLoggedIn ? (
+                  <>
+                    <div className="flex gap-1.5">
+                      <input className={inputCls} placeholder="Strategy name" value={saveName} onChange={(e) => setSaveName(e.target.value)} maxLength={80} />
+                      <button onClick={saveStrategy} className="flex items-center gap-1 px-3 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs text-white"><Save size={12} /> Save</button>
+                    </div>
+                    {saved.map((s) => (
+                      <div key={s.id} className="flex items-center gap-2 text-[11px] bg-dark-950 border border-slate-800 rounded-lg px-2 py-1">
+                        <button onClick={() => loadStrategy(s)} className="flex-1 text-left text-slate-200 hover:text-white truncate">{s.name}</button>
+                        <span className="text-[9px] uppercase text-slate-500">{s.kind}</span>
+                        <button onClick={() => deleteStrategy(s.id)} className="text-slate-500 hover:text-rose-400" aria-label={`Delete ${s.name}`}><Trash2 size={11} /></button>
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  <div className="text-[10px] text-slate-500">Log in to save strategies to your account.</div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* ---------------- Results ---------------- */}
+          <div className="flex-1 min-w-0 flex flex-col">
+            <div className="px-4 py-2.5 border-b border-slate-800 flex items-center gap-3 bg-dark-900/40">
+              <button
+                onClick={run}
+                disabled={!canRun}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-400 text-white text-xs font-bold"
+              >
+                {loading ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} {loading ? 'Running backtest…' : 'Run backtest'}
+              </button>
+              <span className="text-[11px] text-slate-500 hidden sm:block">Signals fill at the next bar's open · stops checked intrabar · NSE charges included</span>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              {error && (
+                <div className="mb-3 flex items-start gap-2 text-xs text-rose-200 bg-rose-950/40 border border-rose-800/60 rounded-lg px-3 py-2">
+                  <AlertTriangle size={14} className="mt-px shrink-0" /> {error}
+                </div>
+              )}
+              {result ? (
+                <BacktestResults r={result} />
+              ) : (
+                !loading && (
+                  <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 gap-2 py-16">
+                    <Activity size={28} className="text-slate-600" />
+                    <div className="text-sm text-slate-300">Pick a preset, type your own rules, or upload a Python strategy</div>
+                    <div className="text-xs max-w-md">Example: <code className="text-cyan-300">crossover(ema(close, 20), ema(close, 50)) and rsi(close, 14) &lt; 70</code></div>
+                  </div>
+                )
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -21,6 +21,17 @@ import {
 import { API_BASE_URL } from '../config';
 
 export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, onOpenArticleDetail }) {
+  const [sectorOptions, setSectorOptions] = useState([
+    'ALL', 'Banking & Financials', 'Information Technology', 'Automobile', 'Energy, Oil & Gas',
+    'Pharmaceuticals & Healthcare', 'Metals & Mining', 'Geopolitics & Commodities', 'Broad Market'
+  ]);
+  useEffect(() => {
+    // Keep filters in sync with the classifier's labels (a mismatch previously made filters return nothing)
+    fetch(`${API_BASE_URL}/api/news/sectors`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((list) => { if (Array.isArray(list) && list.length) setSectorOptions(list); })
+      .catch(() => {});
+  }, []);
   const [activeTab, setActiveTab] = useState('india'); // 'india', 'global', 'feed', 'earnings', 'stock'
   const [indiaNews, setIndiaNews] = useState([]);
   const [globalNews, setGlobalNews] = useState([]);
@@ -189,16 +200,7 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
     return matchesSearch && matchesCategory;
   });
 
-  const sectorsList = [
-    'ALL',
-    'Banking & Financials',
-    'Information Technology',
-    'Automobile',
-    'Energy, Oil & Gas',
-    'Pharmaceuticals',
-    'Metals & Mining',
-    'Geopolitics & Defense'
-  ];
+  const sectorsList = sectorOptions;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-2 sm:p-6">
@@ -888,7 +890,7 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                 {/* Popular Quick-Select Chips */}
                 <div className="flex items-center gap-1.5 pt-1 overflow-x-auto no-scrollbar text-xs">
                   <span className="text-[10px] text-slate-500 font-mono shrink-0">Quick Search:</span>
-                  {['TCS', 'RELIANCE', 'HDFCBANK', 'ESDS', 'TATAMOTORS', '532540'].map((chip) => (
+                  {['TCS', 'RELIANCE', 'HDFCBANK', 'ESDS', 'MARUTI', '532540'].map((chip) => (
                     <button
                       key={chip}
                       onClick={() => {
