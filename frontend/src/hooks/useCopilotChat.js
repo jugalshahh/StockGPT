@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { API_BASE_URL } from '../config';
+import { getToken } from '../api';
 
 const REQUEST_TIMEOUT_MS = 90000; // Render free tier can need ~45s to wake + model time
 const SLOW_HINT_MS = 9000;
@@ -28,7 +29,7 @@ function welcomeMessage(symbol, timeframe) {
   return {
     id: 'welcome',
     sender: 'ai',
-    text: `**Hi, I'm your StockGPT Copilot.** I can see the live **${symbol} · ${timeframe}** chart — EMAs, RSI, VWAP, ATR, key levels and the higher-timeframe trend.\n\nAsk anything in plain English, e.g. *"Is this a good spot to buy?"* or *"Where's my stoploss if I go long?"*`,
+    text: `**Hi, I'm your StockGPT Copilot.** I read the live **${symbol} · ${timeframe}** chart *and* StockGPT's local knowledge base: latest market news, company info, upcoming results, your trades, journal and performance, and how every feature works.\n\nTry *"Is this a good spot to buy?"*, *"Why is ${symbol} moving today?"*, *"What mistakes do I repeat?"* or *"How do I backtest a strategy?"*`,
     timestamp: nowLabel()
   };
 }
@@ -107,7 +108,11 @@ export default function useCopilotChat({ symbol, timeframe, candles }) {
         const visible = candlesRef.current;
         const response = await fetch(`${API_BASE_URL}/api/ai/copilot`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          // Token lets the copilot read this user's own trades, journal and portfolio (works logged-out too)
+          headers: {
+            'Content-Type': 'application/json',
+            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {})
+          },
           signal: controller.signal,
           body: JSON.stringify({
             symbol,
@@ -209,11 +214,15 @@ export default function useCopilotChat({ symbol, timeframe, candles }) {
 export function buildQuickPrompts(symbol, timeframe) {
   return [
     { label: 'Quick summary', query: `Give me a quick technical summary of ${symbol} on ${timeframe} right now.` },
+    { label: 'Why is it moving?', query: `Why is ${symbol} moving today? Use the latest news.` },
+    { label: 'My performance', query: 'How am I doing with my trades? Review my performance and journal and tell me what to improve.' },
     { label: 'Buy or wait?', query: `Is this a good spot to enter ${symbol}? Give me the bull case, bear case and what would confirm each.` },
+    { label: 'Market news', query: 'What are the most important Indian market news stories right now?' },
     { label: 'Trend vs higher TF', query: `What is the current trend on ${timeframe} and does it align with the higher-timeframe trend?` },
     { label: 'Support & resistance', query: `What are the key support and resistance levels for ${symbol} and how close is price to them?` },
     { label: 'Stoploss & target', query: `If I go long on ${symbol} now, where should my stoploss and target be? Include risk:reward.` },
     { label: 'Momentum / RSI', query: `Analyse RSI, VWAP and volume for ${symbol}. Is momentum strengthening or fading?` },
-    { label: 'Chart patterns', query: `Did any double tops or double bottoms form on ${symbol} (${timeframe})? Mention exact times if so.` }
+    { label: 'Chart patterns', query: `Did any double tops or double bottoms form on ${symbol} (${timeframe})? Mention exact times if so.` },
+    { label: 'How do I…', query: 'How do I backtest my own strategy in StockGPT?' }
   ];
 }

@@ -376,7 +376,7 @@ export default function Watchlist({
             value={newSymbolInput}
             onChange={setNewSymbolInput}
             onSelect={(item) => handleAddSymbol(item.symbol)}
-            placeholder="Search & Add NSE Stock..."
+            placeholder="Add stock or index (e.g. NIFTY 50)..."
             className="flex-1"
           />
           <button
@@ -447,7 +447,9 @@ export default function Watchlist({
                       <span className={`font-bold text-xs ${isSelected ? 'text-blue-400' : 'text-white'}`}>
                         {sym}
                       </span>
-                      <span className="text-[9px] text-slate-500 font-mono">NSE</span>
+                      {tick.is_index
+                        ? <span className="text-[9px] text-amber-400/90 font-mono" title="Index: chart only, can't be traded">INDEX</span>
+                        : <span className="text-[9px] text-slate-500 font-mono">NSE</span>}
                     </div>
                   </div>
                 </div>

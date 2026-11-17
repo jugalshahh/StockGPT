@@ -51,10 +51,28 @@ class MarketStreamManager:
                 self._broadcast_task.cancel()
                 self._broadcast_task = None
 
-    def subscribe(self, websocket: WebSocket, symbols: list):
-        if websocket in self.active_connections:
-            for s in symbols:
-                self.active_connections[websocket].add(s.upper().strip())
+    async def subscribe(self, websocket: WebSocket, symbols: list):
+        """Adds symbols and immediately sends a snapshot quote for the new ones, so a freshly opened
+        stock or index shows its real price even while the market is closed (no live ticks then)."""
+        if websocket not in self.active_connections:
+            return
+        current = self.active_connections[websocket]
+        new_syms = []
+        for s in symbols:
+            clean = market_data._normalize_symbol(str(s))
+            if clean and clean not in current:
+                current.add(clean)
+                new_syms.append(clean)
+        if not new_syms:
+            return
+        quotes = await asyncio.gather(*[asyncio.to_thread(market_data.get_live_quote, sym, False) for sym in new_syms],
+                                      return_exceptions=True)
+        for q in quotes:
+            if isinstance(q, dict):
+                try:
+                    await websocket.send_json({"type": "TICK", "data": q})
+                except Exception:
+                    break
 
     def unsubscribe(self, websocket: WebSocket, symbols: list):
         if websocket in self.active_connections:

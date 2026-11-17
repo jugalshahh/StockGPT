@@ -17,6 +17,7 @@ from auth import (
     hash_password, needs_rehash, user_payload, validate_credentials, verify_password,
 )
 from engine import OrderExecutionError, PaperTradingEngine
+from indices import INDICES, NOT_TRADABLE_MSG, is_index, resolve_index
 from market_data import market_data
 from models import (
     Order, OrderCategory, OrderProduct, OrderStatus, OrderType, Position, SavedStrategy, Trade,
@@ -292,6 +293,9 @@ def get_portfolio(user: User = Depends(get_current_user), session: Session = Dep
 @router.post("/api/orders")
 def place_order(req: PlaceOrderRequest, user: User = Depends(get_current_user),
                 session: Session = Depends(get_session)):
+    idx = resolve_index(req.symbol)
+    if idx:
+        raise HTTPException(status_code=400, detail=NOT_TRADABLE_MSG.format(name=INDICES[idx]["name"]))
     quote = market_data.get_live_quote(req.symbol)
     if quote.get("price_unavailable"):
         raise HTTPException(status_code=400, detail=f"Live price for {req.symbol.upper()} is unavailable right now "
@@ -468,6 +472,7 @@ def get_watchlist(user: User = Depends(get_current_user), session: Session = Dep
             "high": quote.get("high"), "low": quote.get("low"), "open": quote.get("open"),
             "volume": quote.get("volume"), "is_simulated": quote.get("is_simulated", False),
             "price_unavailable": bool(quote.get("price_unavailable")),
+            "is_index": is_index(it.symbol), "tradable": not is_index(it.symbol),
         })
     return enriched
 
@@ -475,14 +480,16 @@ def get_watchlist(user: User = Depends(get_current_user), session: Session = Dep
 @router.post("/api/watchlist")
 def add_watchlist_item(req: AddWatchlistRequest, user: User = Depends(get_current_user),
                        session: Session = Depends(get_session)):
-    sym = req.symbol.upper().strip()
-    if not market_data.is_valid_nse_symbol(sym):
-        raise HTTPException(status_code=400, detail=f"Symbol '{sym}' is not an NSE-listed equity.")
+    idx = resolve_index(req.symbol)
+    sym = idx or req.symbol.upper().strip()
+    if not idx and not market_data.is_valid_nse_symbol(sym):
+        raise HTTPException(status_code=400, detail=f"Symbol '{sym}' is not an NSE-listed equity or Indian index.")
     existing = session.exec(select(WatchlistItem).where(WatchlistItem.user_id == user.id,
                                                         WatchlistItem.symbol == sym)).first()
     if existing:
         return {"status": "EXISTS", "item": existing}
-    item = WatchlistItem(symbol=sym, name=req.name or sym, exchange=req.exchange, user_id=user.id)
+    item = WatchlistItem(symbol=sym, name=(INDICES[idx]["name"] if idx else req.name or sym),
+                         exchange=(INDICES[idx]["exchange"] if idx else req.exchange), user_id=user.id)
     session.add(item)
     session.commit()
     session.refresh(item)

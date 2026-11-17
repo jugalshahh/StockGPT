@@ -31,7 +31,8 @@ def load_ohlcv(symbol: str, interval: str = "1d", period: str = "1y") -> Tuple[p
     """Fetches NSE OHLCV via yfinance with a 10 minute cache. Returns (df, note)."""
     import yfinance as yf
 
-    sym = symbol.upper().replace(".NS", "").strip()
+    from indices import resolve_index, yahoo_ticker
+    sym = resolve_index(symbol) or symbol.upper().replace(".NS", "").strip()
     note = None
     limit = INTRADAY_LIMITS.get(interval)
     if limit and PERIOD_DAYS.get(period, 0) > PERIOD_DAYS[limit]:
@@ -43,7 +44,7 @@ def load_ohlcv(symbol: str, interval: str = "1d", period: str = "1y") -> Tuple[p
     if hit and time.time() - hit[0] < CACHE_TTL:
         return hit[1].copy(), note
 
-    raw = yf.Ticker(f"{sym}.NS").history(period=period, interval=interval, auto_adjust=True)
+    raw = yf.Ticker(yahoo_ticker(sym)).history(period=period, interval=interval, auto_adjust=True)
     if raw is None or raw.empty:
         raise ValueError(f"No price data found for {sym} ({interval}, {period}). Check the symbol.")
     df = raw.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]].dropna(subset=["open", "high", "low", "close"])

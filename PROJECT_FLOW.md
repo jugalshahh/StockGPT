@@ -109,6 +109,17 @@ Accessible via top navigation **"News & Screener"**:
 - Watchlist falls back to last close prices when the market is closed; unavailable symbols show N/A.
 - Candle cache per timeframe (20s–15min) and a 2-minute copilot answer cache.
 
+### G. Indian Indices — view only (`indices.py`)
+- 38 NSE/BSE indices (NIFTY 50, BANK NIFTY, FIN NIFTY, SENSEX, NIFTY IT/AUTO/PHARMA…, midcap/smallcap, thematic, INDIA VIX), each mapped to a verified Yahoo ticker. Aliases: "nifty 50", "bank nifty", "^NSEI", "sensex"…
+- Searchable (ranked first), chartable, watchlist-able, backtestable and Copilot-aware. `GET /api/market/indices`.
+- **Never tradable**: `POST /api/orders` returns 400 for any index alias, `PaperTradingEngine.place_order` refuses them too, and the UI disables BUY/SELL with an "INDEX · VIEW ONLY" badge. Indices have no volume, so VWAP is hidden and the copilot snapshot marks VWAP/volume as n/a.
+
+### H. Copilot local RAG (`rag/`)
+- `rag/bm25.py`: dependency-free BM25 with light stemming, domain synonyms and filler-word removal. `rag/knowledge.py`: StockGPT help guide + trading concepts (Strategy Lab functions, presets, index list generated from code).
+- `rag/retriever.py`: shared corpora (help/concepts, last 30 days of news with company tags, 2.6k company profiles, upcoming earnings) rebuilt in the background when news changes (<1s); per-user corpus built per request (trades + journal, positions, pending orders, watchlist, saved strategies, computed performance stats).
+- Routing → symbol detection → BM25 with recency/symbol boosts → numbered sources. Retrieval takes ~1–10 ms. The prompt gets `[n]`-numbered sources and the model must cite them; offline mode answers straight from the retrieved docs.
+- `POST /api/ai/copilot` accepts an optional Bearer token (logged-out still works). Answer cache is keyed per user. `GET /api/ai/rag-status` shows index sizes.
+
 ## 4. Permanently Removed Features (DO NOT RE-ADD)
 - **IPO Section**: Removed entirely from both frontend and backend upon explicit user directive. Do not recreate IPO tables, IPO navigation tabs, or IPO endpoints.
 
@@ -137,11 +148,11 @@ cd frontend
 npm run dev
 ```
 
-### Testing Suite (47 tests):
+### Testing Suite (58 tests):
 ```powershell
 cd backend
 .venv\Scripts\python.exe -m unittest test_account_flow          # own process: uses a throwaway DB
-.venv\Scripts\python.exe -m unittest test_strategy_engine test_news_intel test_stock_news_finder
+.venv\Scripts\python.exe -m unittest test_copilot_rag test_strategy_engine test_news_intel test_stock_news_finder
 .venv\Scripts\python.exe -m pytest -q test_layer1.py test_layer2.py
 ```
 
@@ -165,7 +176,8 @@ npm run build
 | **2026-11-10** | Complete | Created dynamic documentation `PROJECT_FLOW.md` and committed to repository root. |
 | **2026-11-11** | Complete | Disabled simulator completely outside market hours: froze charts, stopped websocket tick drifting, updated status badge from 'SIMULATOR ACTIVE' to 'MARKET CLOSED'. |
 | **2026-11-17** | Complete | AI Copilot overhaul: fixed production 503 "high demand" errors with model fallback + retry + instant offline analysis; chat memory; richer snapshot; faster replies (thinking budget cap); shared hook + safe Markdown renderer; Stop/Retry/Copy/Clear UX. Fixed undefined `logger` in main.py, slow first news request (background refresh + `.first()` checks), WebSocket connection leak/stale closures, watchlist `₹---` when market closed. Added `/api/health` + server wake-up banner. |
-| **2026-11-17** | Current | Postgres persistence + token auth (fixes lost logins/trades), lifetime trades, trading journal, Strategy Lab rebuild (rules + sandboxed Python, realistic engine), News v2 (17 parallel sources, accurate classifier, full-market entities), candle/copilot caching, fake-price trading guard, IPO code removed, hooks-order bugs fixed in AuthModal/OrderModal. |
+| **2026-11-17** | Current | 38 Indian indices (search/chart/watch/backtest, never tradable), Copilot local RAG over news, companies, earnings, user trades/journal and help guide with cited sources; first-snapshot prices when market closed; search dropdown no longer pops open on its own. |
+| **2026-11-17** | `435eeb2` | Postgres persistence + token auth (fixes lost logins/trades), lifetime trades, trading journal, Strategy Lab rebuild (rules + sandboxed Python, realistic engine), News v2 (17 parallel sources, accurate classifier, full-market entities), candle/copilot caching, fake-price trading guard, IPO code removed, hooks-order bugs fixed in AuthModal/OrderModal. |
 
 ---
 

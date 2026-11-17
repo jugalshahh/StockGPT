@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 import yfinance as yf
 
+from indices import INDICES, resolve_index, is_index, yahoo_ticker, search_indices, catalog_item
+
 # Fallback reference prices for top Indian NSE equities if network is constrained
 NSE_DEFAULT_BASE_PRICES = {
     "RELIANCE": 1210.0,
@@ -73,7 +75,10 @@ class MarketDataProvider:
         """
         q = query.strip().upper()
         if not q:
-            return self._nse_symbols_catalog[:limit]
+            headline = [catalog_item(s) for s in ("NIFTY50", "BANKNIFTY", "SENSEX")]
+            return (headline + self._nse_symbols_catalog)[:limit]
+
+        index_hits = search_indices(q)
 
         exact_matches = []
         prefix_sym_matches = []
@@ -96,17 +101,28 @@ class MarketDataProvider:
             elif q in name_upper:
                 contains_name_matches.append(item)
 
+        # An exact stock symbol beats an index alias (e.g. "IT" vs NIFTY IT is fine, "ITC" stays first)
         results = (
             exact_matches +
+            index_hits +
             prefix_sym_matches +
             prefix_name_matches +
             contains_sym_matches +
             contains_name_matches
         )
 
+        for r in results:
+            r.setdefault("type", "EQUITY")
+            r.setdefault("tradable", True)
         return results[:limit]
 
+    def is_index(self, symbol: str) -> bool:
+        return is_index(symbol)
+
     def _normalize_symbol(self, symbol: str) -> str:
+        idx = resolve_index(symbol)
+        if idx:
+            return idx
         return symbol.upper().replace(".NS", "").strip()
 
     def is_valid_nse_symbol(self, symbol: str) -> bool:
@@ -116,10 +132,10 @@ class MarketDataProvider:
         Rejects non-NSE symbols (e.g. NYSE/NASDAQ symbols like AAPL, TSLA, MSFT).
         """
         clean_sym = self._normalize_symbol(symbol)
-        if clean_sym in NSE_DEFAULT_BASE_PRICES:
+        if clean_sym in NSE_DEFAULT_BASE_PRICES or clean_sym in INDICES:
             return True
         try:
-            ticker = yf.Ticker(f"{clean_sym}.NS")
+            ticker = yf.Ticker(yahoo_ticker(clean_sym))
             hist = ticker.history(period="1d", timeout=3)
             return not hist.empty
         except Exception:
@@ -161,7 +177,7 @@ class MarketDataProvider:
 
         # Fetch from Yahoo Finance
         try:
-            ticker = yf.Ticker(f"{clean_sym}.NS")
+            ticker = yf.Ticker(yahoo_ticker(clean_sym))
             fast_info = getattr(ticker, "fast_info", None)
             
             ltp = None
@@ -214,9 +230,11 @@ class MarketDataProvider:
                 "low": day_low,
                 "change": change,
                 "change_percent": change_pct,
-                "volume": int(volume) if volume else 100000,
+                "volume": int(volume) if volume else (0 if clean_sym in INDICES else 100000),
                 "timestamp": int(now),
-                "is_simulated": False
+                "is_simulated": False,
+                "is_index": clean_sym in INDICES,
+                "tradable": clean_sym not in INDICES,
             }
             self._cache[clean_sym] = quote
             self._last_fetch_time[clean_sym] = now
@@ -249,6 +267,8 @@ class MarketDataProvider:
                 "timestamp": int(now),
                 "is_simulated": True,
                 "price_unavailable": True,  # placeholder price: never trade on it
+                "is_index": clean_sym in INDICES,
+                "tradable": clean_sym not in INDICES,
             }
             return fallback_quote
 
@@ -311,8 +331,8 @@ class MarketDataProvider:
         clean_sym = self._normalize_symbol(symbol)
         self._last_candles_synthetic = False
         try:
-            ticker = yf.Ticker(f"{clean_sym}.NS")
-            
+            ticker = yf.Ticker(yahoo_ticker(clean_sym))
+
             # For 2h and 4h, fetch 1h data and aggregate
             fetch_interval = interval
             aggregate_hours = 1
@@ -378,9 +398,10 @@ class MarketDataProvider:
 
             return raw_candles
         except Exception:
+            self._last_candles_synthetic = True
             return self._generate_synthetic_candles(clean_sym, count=60, interval=interval)
 
-    def _generate_synthetic_candles(self, symbol: str, count: int = 60) -> List[Dict[str, Any]]:
+    def _generate_synthetic_candles(self, symbol: str, count: int = 60, interval: str = "5m") -> List[Dict[str, Any]]:
         """
         Generates realistic candlestick history for testing when offline.
         """

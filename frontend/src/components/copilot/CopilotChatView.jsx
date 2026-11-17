@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, Square, Copy, Check, RotateCcw, Zap, Target, AlertTriangle, Sparkles } from 'lucide-react';
+import { Send, Square, Copy, Check, RotateCcw, Zap, Target, AlertTriangle, Sparkles, BookOpen, ExternalLink } from 'lucide-react';
 import CopilotMarkdown from './CopilotMarkdown';
 import { buildQuickPrompts } from '../../hooks/useCopilotChat';
 
@@ -30,7 +30,7 @@ function SourceBadge({ data }) {
     const name = (data.model || 'gemini').replace('gemini-', 'Gemini ').replace(/-/g, ' ');
     return <span className="text-[9px] font-mono text-indigo-300/80 bg-indigo-500/10 border border-indigo-500/20 px-1.5 rounded">{name}</span>;
   }
-  return <span className="text-[9px] font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/25 px-1.5 rounded" title="AI model was busy — this answer was computed directly from chart indicators">⚡ Instant analysis</span>;
+  return <span className="text-[9px] font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/25 px-1.5 rounded" title="AI model was unavailable — this answer was built directly from chart indicators and the local knowledge base">⚡ Instant answer</span>;
 }
 
 function PatternButtons({ patterns, onHighlightPattern }) {
@@ -59,6 +59,69 @@ function PatternButtons({ patterns, onHighlightPattern }) {
           )}
         </button>
       ))}
+    </div>
+  );
+}
+
+const KIND_LABEL = {
+  news: 'News', company: 'Company', earnings: 'Earnings', help: 'Guide', concept: 'Concept',
+  trade: 'Your trade', position: 'Position', order: 'Order', watchlist: 'Watchlist',
+  strategy: 'Strategy', stats: 'Your stats'
+};
+const KIND_STYLE = {
+  news: 'text-sky-300 border-sky-500/30 bg-sky-500/10',
+  earnings: 'text-amber-300 border-amber-500/30 bg-amber-500/10',
+  company: 'text-slate-300 border-slate-500/30 bg-slate-500/10',
+  help: 'text-violet-300 border-violet-500/30 bg-violet-500/10',
+  concept: 'text-violet-300 border-violet-500/30 bg-violet-500/10',
+};
+const PERSONAL_STYLE = 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10';
+
+function SourceList({ sources }) {
+  const [open, setOpen] = useState(false);
+  if (!sources?.length) return null;
+  const shown = open ? sources : sources.slice(0, 3);
+  return (
+    <div className="mt-2 pt-2 border-t border-slate-700/60">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="text-[10px] uppercase font-mono tracking-wider text-slate-400 hover:text-slate-200 flex items-center gap-1 font-semibold"
+        aria-expanded={open}
+      >
+        <BookOpen size={11} /> Sources ({sources.length}){sources.length > 3 && <span className="normal-case font-normal text-slate-500 ml-1">{open ? 'show less' : 'show all'}</span>}
+      </button>
+      <ol className="mt-1.5 space-y-1">
+        {shown.map((s) => {
+          const style = KIND_STYLE[s.kind] || PERSONAL_STYLE;
+          const body = (
+            <>
+              <span className="shrink-0 font-mono text-[10px] text-slate-500 w-4 text-right">{s.n}</span>
+              <span className={`shrink-0 text-[9px] font-mono px-1 rounded border ${style}`}>{KIND_LABEL[s.kind] || s.kind}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-slate-200 group-hover:text-white" title={s.title}>{s.title}</span>
+                {(s.source || s.date) && (
+                  <span className="block text-[9px] text-slate-500 truncate">
+                    {[s.source, s.date].filter(Boolean).join(' · ')}
+                  </span>
+                )}
+              </span>
+              {s.url && <ExternalLink size={10} className="shrink-0 mt-0.5 text-slate-500 group-hover:text-sky-300" />}
+            </>
+          );
+          return (
+            <li key={s.n}>
+              {s.url ? (
+                <a href={s.url} target="_blank" rel="noopener noreferrer" className="group flex items-start gap-1.5 text-[11px] rounded px-1 py-0.5 hover:bg-slate-800/70">
+                  {body}
+                </a>
+              ) : (
+                <div className="group flex items-start gap-1.5 text-[11px] px-1 py-0.5">{body}</div>
+              )}
+            </li>
+          );
+        })}
+      </ol>
     </div>
   );
 }
@@ -149,6 +212,7 @@ export default function CopilotChatView({ chat, symbol, timeframe, onHighlightPa
                 )}
 
                 {!isUser && <PatternButtons patterns={msg.data?.patterns} onHighlightPattern={onHighlightPattern} />}
+                {!isUser && <SourceList sources={msg.data?.sources} />}
 
                 <div className={`flex items-center gap-1.5 mt-1 text-[9px] font-mono ${isUser ? 'justify-end text-blue-200' : 'text-slate-500'}`}>
                   {!isUser && <SourceBadge data={msg.data} />}
@@ -188,7 +252,7 @@ export default function CopilotChatView({ chat, symbol, timeframe, onHighlightPa
                 <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce [animation-delay:-0.3s]" />
                 <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce [animation-delay:-0.15s]" />
                 <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce" />
-                <span className="ml-2 text-[11px] text-slate-400">Reading {symbol} {timeframe} chart…</span>
+                <span className="ml-2 text-[11px] text-slate-400">Searching knowledge base & reading {symbol} {timeframe} chart…</span>
               </div>
               {isSlow && (
                 <p className="text-[10px] text-amber-300/80 mt-1">

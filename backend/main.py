@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 # Ensure environment variables are loaded immediately on backend start
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
-from fastapi import FastAPI, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
 from typing import List, Optional, Dict, Any
@@ -60,6 +60,12 @@ def on_startup():
             unified_news_pipeline.start_background_refresh(interval_seconds=600)
         except Exception as e:
             logger.error(f"Could not start background news refresh: {e}")
+    # Build the Copilot's local knowledge base in the background (first question is then instant)
+    try:
+        from rag import local_rag
+        local_rag.warm_up_async()
+    except Exception as e:
+        logger.error(f"Could not warm up Copilot RAG: {e}")
 
 # ==================== MARKET DATA ENDPOINTS ====================
 
@@ -67,6 +73,12 @@ def on_startup():
 def search_symbols(q: str = Query("", description="Symbol or company name prefix to search"), limit: int = 15):
     """TradingView-style autocomplete search for NSE symbols and company names"""
     return market_data.search_symbols(query=q, limit=limit)
+
+@app.get("/api/market/indices")
+def list_indices():
+    """All supported Indian indices (chartable and backtestable, never tradable)."""
+    from indices import all_indices
+    return all_indices()
 
 @app.get("/")
 def root():
@@ -99,7 +111,8 @@ def get_candles(
     """Returns historical OHLCV candles formatted for TradingView Lightweight Charts"""
     candles = market_data.get_historical_candles(symbol, interval=interval, period=period)
     return {
-        "symbol": symbol.upper().replace(".NS", ""),
+        "symbol": market_data._normalize_symbol(symbol),
+        "is_index": market_data.is_index(symbol),
         "interval": interval,
         "period": period,
         "count": len(candles),
@@ -291,7 +304,7 @@ async def websocket_market_data(websocket: WebSocket):
                 action = msg.get("action")
                 symbols = msg.get("symbols", [])
                 if action == "SUBSCRIBE":
-                    stream_manager.subscribe(websocket, symbols)
+                    await stream_manager.subscribe(websocket, symbols)
                 elif action == "UNSUBSCRIBE":
                     stream_manager.unsubscribe(websocket, symbols)
             except Exception:
@@ -312,52 +325,99 @@ class AICopilotQueryRequest(BaseModel):
     visible_candles: Optional[List[Dict[str, Any]]] = None
     history: Optional[List[CopilotHistoryTurn]] = None
 
+def _optional_user(authorization: Optional[str], session):
+    """Copilot works logged-out too; when a valid token is sent it can also read the user's own data."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    try:
+        from auth import decode_token
+        from models import User
+        payload = decode_token(authorization.split(" ", 1)[1].strip())
+        if not payload:
+            return None
+        user = session.get(User, int(payload["uid"]))
+        if user and (user.token_version or 0) == int(payload.get("tv", 0)):
+            return user
+    except Exception:
+        return None
+    return None
+
+
 @app.post("/api/ai/copilot")
-def ai_copilot_endpoint(req: AICopilotQueryRequest):
+def ai_copilot_endpoint(req: AICopilotQueryRequest, authorization: Optional[str] = Header(default=None)):
     if not req.query or not req.query.strip():
         raise HTTPException(status_code=400, detail="Please type a question for the copilot.")
     try:
+        from sqlmodel import Session as _Session
         from ai_context import build_quantitative_market_snapshot
         from ai_service import ai_copilot
+        from models import engine as _engine
+        from rag import local_rag
 
-        # Prefer the exact candles the user is looking at; otherwise fetch from the market provider
+        symbol = market_data._normalize_symbol(req.symbol)
+        with _Session(_engine) as session:
+            user = _optional_user(authorization, session)
+            # 1) Local RAG: news, companies, earnings, the user's trades/journal, help guide (~1-10 ms)
+            try:
+                rag = local_rag.retrieve(req.query, session=session, user=user, active_symbol=symbol)
+            except Exception as e:
+                logger.warning(f"RAG retrieval failed: {e}")
+                rag = {"intents": ["chart"], "docs": [], "sources": [], "context": ""}
+
+        chart_question = "chart" in rag.get("intents", ["chart"])
+
+        # 2) Chart snapshot. Prefer the exact candles the user is looking at.
         candles = (req.visible_candles or [])[-300:]
         if not candles or len(candles) < 10:
-            candles = market_data.get_historical_candles(req.symbol, interval=req.timeframe, period="5d")
-        if not candles:
-            raise HTTPException(status_code=404, detail=f"No chart data available for {req.symbol.upper()} right now.")
+            try:
+                candles = market_data.get_historical_candles(symbol, interval=req.timeframe, period="5d")
+            except Exception:
+                candles = []
+        if not candles and not rag.get("docs"):
+            raise HTTPException(status_code=404, detail=f"No chart data available for {symbol} right now.")
 
-        # Higher timeframe confluence is a nice-to-have: never fail the request because of it
-        # Higher timeframe for confluence: intraday → 1h, hourly → daily, daily+ → weekly
-        if req.timeframe in ["1m", "5m", "15m", "30m"]:
-            macro_tf, macro_period = "1h", "1mo"
-        elif req.timeframe in ["1h", "2h", "4h"]:
-            macro_tf, macro_period = "1d", "6mo"
-        else:
-            macro_tf, macro_period = "1wk", "2y"
-        try:
-            macro_candles = market_data.get_historical_candles(req.symbol, interval=macro_tf, period=macro_period)
-        except Exception:
-            macro_candles = None
+        # Higher timeframe confluence only matters for chart questions (saves a fetch on news/journal/help questions)
+        macro_candles = None
+        if chart_question and candles:
+            if req.timeframe in ["1m", "5m", "15m", "30m"]:
+                macro_tf, macro_period = "1h", "1mo"
+            elif req.timeframe in ["1h", "2h", "4h"]:
+                macro_tf, macro_period = "1d", "6mo"
+            else:
+                macro_tf, macro_period = "1wk", "2y"
+            try:
+                macro_candles = market_data.get_historical_candles(symbol, interval=macro_tf, period=macro_period)
+            except Exception:
+                macro_candles = None
 
         snapshot = build_quantitative_market_snapshot(
-            symbol=req.symbol,
-            timeframe=req.timeframe,
-            candles=candles,
-            macro_candles=macro_candles
-        )
+            symbol=symbol, timeframe=req.timeframe, candles=candles, macro_candles=macro_candles
+        ) if candles else {"symbol": symbol, "timeframe": req.timeframe, "error": "No chart data available"}
 
         history = [t.model_dump() for t in (req.history or [])]
         response = ai_copilot.generate_copilot_response(
             user_query=req.query,
             market_snapshot=snapshot,
-            conversation_history=history
+            conversation_history=history,
+            rag=rag,
+            user_key=f"u{user.id}" if user else "anon",
         )
+        response["rag_ms"] = rag.get("ms")
+        response["personalised"] = user is not None
         return {"status": "SUCCESS", "data": response}
     except HTTPException:
         raise
     except Exception as e:
+        logger.exception("Copilot failed")
         raise HTTPException(status_code=500, detail=f"AI Copilot Error: {str(e)}")
+
+
+@app.get("/api/ai/rag-status")
+def rag_status():
+    """Size of the Copilot's local knowledge base (for diagnostics)."""
+    from rag import local_rag
+    local_rag.ensure_ready()
+    return local_rag.stats
 
 @app.get("/api/health")
 def health_check():

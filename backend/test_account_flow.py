@@ -100,6 +100,20 @@ class AccountFlowTest(unittest.TestCase):
         other = self.client.post("/api/auth/signup", json={"username": "snooper", "password": "secret123"}).json()["user"]["token"]
         self.assertEqual(self.client.get(f"/api/journal/{tid}", headers=self._auth(other)).status_code, 404)
 
+    def test_indices_are_view_only(self):
+        token = self.client.post("/api/auth/signup", json={"username": "index_fan", "password": "secret123"}).json()["user"]["token"]
+        h = self._auth(token)
+        for sym in ("NIFTY50", "nifty 50", "BANKNIFTY", "SENSEX"):
+            r = self.client.post("/api/orders", headers=h, json={"symbol": sym, "quantity": 1, "order_type": "BUY"})
+            self.assertEqual(r.status_code, 400, sym)
+            self.assertIn("index", r.json()["detail"].lower())
+        self.assertEqual(len(self.client.get("/api/trades", headers=h).json()), 0)
+        # ...but they can be watched
+        r = self.client.post("/api/watchlist", headers=h, json={"symbol": "nifty 50"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["item"]["symbol"], "NIFTY50")
+        self.assertTrue(self.client.get("/api/market/search?q=nifty").json()[0]["symbol"] == "NIFTY50")
+
     def test_guest_converts_and_keeps_trades(self):
         g = self.client.post("/api/auth/guest", json={}).json()["user"]
         h = self._auth(g["token"])

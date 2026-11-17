@@ -32,8 +32,12 @@ MAX_HISTORY_CHARS = 1500       # per message, to keep prompts small
 MAX_QUERY_CHARS = 1000
 
 SYSTEM_INSTRUCTION = """
-You are StockGPT Copilot, an expert technical analyst and trading co-pilot for Indian equities on the NSE.
-You are embedded next to a live chart. Every user turn comes with a fresh JSON snapshot of that chart.
+You are StockGPT Copilot, an expert technical analyst, trading coach and in-app assistant for StockGPT, a paper-trading
+platform for Indian markets (NSE). You are embedded next to a live chart. Every user turn comes with:
+  1. a fresh JSON snapshot of the chart the user is looking at, and
+  2. KNOWLEDGE BASE results retrieved locally from the website: recent news, company profiles, upcoming earnings,
+     the user's own trades / positions / orders / watchlist / journal / saved strategies / performance summary,
+     and StockGPT's help guide and trading-concept notes. Each result is numbered [1], [2], ...
 
 DATA YOU RECEIVE (per turn):
 - LTP, OHLC, % change, EMA 9/21/50, RSI(14) and its 5-bar change, VWAP, ATR(14), volume vs 20-bar average.
@@ -62,6 +66,25 @@ STOPLOSS / TARGET / ENTRY:
 - Only give stoploss, target or entry levels when the user asks for them.
 - When asked, derive them from data: swing invalidation + ATR buffer for the stop, nearest opposing level or a
   measured move for the target, and state the resulting risk:reward. Mention position sizing relative to risk.
+
+KNOWLEDGE BASE (RAG) RULES:
+- Decide what the question is about. Chart/technical questions -> use the snapshot. News, "why is X moving",
+  the user's trades/journal/performance, how-to questions about StockGPT, or concepts -> use the KNOWLEDGE BASE.
+  Mixed questions -> combine both.
+- Cite knowledge-base facts inline with their number, e.g. "HDFC Bank's board approved ... [2]". Never cite a
+  number that is not in the list, and never invent news, dates, trades or numbers that are not provided.
+- If the knowledge base has nothing relevant, say so briefly ("I don't have news on that in the last 30 days")
+  and answer from the chart if that helps.
+- For the user's own trading: be a coach. Use the performance summary numbers exactly, point out patterns
+  (symbols, setups or emotions that lose money, broken plans) and give 2-3 concrete improvements.
+- For StockGPT how-to questions, give short step-by-step instructions based on the help guide.
+- Mention the news date when it matters ("on 17 Nov"). Prefer the freshest stories.
+
+INDICES:
+- If the snapshot says instrument_type INDEX (e.g. NIFTY 50, BANK NIFTY, SENSEX), it cannot be traded in
+  StockGPT. Analyse it normally, but never tell the user to buy/sell the index itself here; suggest watching it
+  for market direction or trading liquid constituent stocks instead. Indices have no volume or VWAP; don't
+  comment on them. Quote index levels in points, not rupees.
 
 TONE & SAFETY:
 - Professional, direct, no hype. If signals conflict (e.g. bullish trend but divergent higher timeframe), say so.
@@ -111,7 +134,7 @@ class StockAICopilot:
         return any(k in query_lower for k in keywords)
 
     def _build_contents(self, user_query: str, context_payload: Dict[str, Any],
-                        history: Optional[List[Dict[str, str]]]):
+                        history: Optional[List[Dict[str, str]]], rag: Optional[Dict[str, Any]] = None):
         """Builds a multi-turn conversation: prior turns as plain text, latest turn carries the live snapshot."""
         contents = []
         for turn in (history or [])[-MAX_HISTORY_TURNS:]:
@@ -126,7 +149,12 @@ class StockAICopilot:
         while contents and contents[0].role != "user":
             contents.pop(0)
 
+        rag = rag or {}
+        kb = rag.get("context") or "(no relevant knowledge-base results)"
+        intents = ", ".join(rag.get("intents") or ["chart"])
         prompt = (
+            f"QUESTION TYPE (auto-detected): {intents}\n\n"
+            f"KNOWLEDGE BASE RESULTS (cite as [n]):\n{kb}\n\n"
             f"LIVE CHART SNAPSHOT ({context_payload.get('symbol')} · {context_payload.get('timeframe')}):\n"
             f"```json\n{json.dumps(context_payload, separators=(',', ':'), default=str)}\n```\n\n"
             f"USER QUESTION: {user_query}"
@@ -258,13 +286,71 @@ class StockAICopilot:
         lines += ["", footer]
         return "\n".join(lines)
 
+    @staticmethod
+    def _offline_rag_answer(user_query: str, rag: Dict[str, Any], reason: str) -> Optional[str]:
+        """Grounded answer built straight from retrieved documents (used when Gemini is unavailable)."""
+        docs = rag.get("docs") or []
+        intents = set(rag.get("intents") or [])
+        if not docs or intents <= {"chart"}:
+            return None
+        lines: List[str] = []
+        stats = rag.get("user_stats")
+        news = [(n, d) for n, d in enumerate(docs, 1) if d.kind == "news"]
+        knowledge = [(n, d) for n, d in enumerate(docs, 1) if d.kind in ("help", "concept")]
+        personal = [(n, d) for n, d in enumerate(docs, 1) if d.kind in ("trade", "position", "order", "watchlist", "strategy")]
+        other = [(n, d) for n, d in enumerate(docs, 1) if d.kind in ("company", "earnings")]
+
+        if intents & {"portfolio", "journal", "strategy"} and stats is not None:
+            lines.append("### Your trading so far")
+            if stats["closed"]:
+                lines.append(f"- **{stats['closed']} closed trades**, {stats['wins']} wins / {stats['losses']} losses "
+                             f"(win rate **{100 * stats['wins'] / stats['closed']:.1f}%**)")
+            else:
+                lines.append(f"- {stats['fills']} fills so far and no closed trades yet.")
+            lines.append(f"- Net realized P&L **₹{stats['net_pnl']:,.2f}**, charges paid ₹{stats['charges']:,.2f}")
+            if len(stats["by_symbol"]) > 1:
+                worst, best = stats["by_symbol"][0], stats["by_symbol"][-1]
+                lines.append(f"- Best symbol **{best[0]}** (₹{best[1]:,.0f}), weakest **{worst[0]}** (₹{worst[1]:,.0f})")
+            elif stats["by_symbol"]:
+                only = stats["by_symbol"][0]
+                lines.append(f"- All closed trades so far are in **{only[0]}** (₹{only[1]:,.0f})")
+            if stats["by_emotion"]:
+                e = stats["by_emotion"][0]
+                lines.append(f"- Costliest emotion: **{e[0]}** (₹{e[1]:,.0f} over {e[2]} trades)")
+            if stats["by_setup"]:
+                st = stats["by_setup"][-1]
+                lines.append(f"- Best setup: **{st[0]}** (₹{st[1]:,.0f} over {st[2]} trades)")
+            tail = " - journal more trades so I can spot your habits." if stats["journaled"] < stats["fills"] / 2 else "."
+            lines.append(f"- Journaled {stats['journaled']} of {stats['fills']} fills{tail}")
+            for n, d in personal[:4]:
+                lines.append(f"- {d.text} [{n}]")
+        if knowledge and (intents & {"help", "concept", "strategy"} or not lines):
+            for n, d in knowledge[:2]:
+                lines += ["", f"### {d.title}", f"{d.text} [{n}]"]
+        if news:
+            lines += ["", "### Latest relevant news"]
+            for n, d in news[:5]:
+                when = d.date.strftime("%d %b") if d.date else ""
+                senti = (d.meta.get("sentiment") or "").title()
+                extra = f", {senti}" if senti else ""
+                lines.append(f"- **{d.title}** ({d.meta.get('source')}, {when}{extra}) [{n}]")
+        for n, d in other[:3]:
+            lines.append(f"- {d.text} [{n}]")
+        if not lines:
+            return None
+        why = "AI model not configured on the server" if reason == "not_configured" else "the AI model is busy right now"
+        lines += ["", f"_⚡ Instant answer from StockGPT's local knowledge base ({why}). Ask again shortly for a full AI answer._"]
+        return "\n".join(lines).strip()
+
     # ------------------------------------------------------------------ public
 
     def generate_copilot_response(
         self,
         user_query: str,
         market_snapshot: Dict[str, Any],
-        conversation_history: Optional[List[Dict[str, str]]] = None
+        conversation_history: Optional[List[Dict[str, str]]] = None,
+        rag: Optional[Dict[str, Any]] = None,
+        user_key: str = "anon",
     ) -> Dict[str, Any]:
         user_query = (user_query or "").strip()[:MAX_QUERY_CHARS]
         query_lower = user_query.lower()
@@ -286,20 +372,37 @@ class StockAICopilot:
             "patterns": patterns_to_return,
             "key_levels": market_snapshot.get("key_levels", {}),
             "macro_multi_tf": market_snapshot.get("macro_multi_tf"),
+            "sources": (rag or {}).get("sources", []),
+            "intents": (rag or {}).get("intents", ["chart"]),
+            "is_index": str(market_snapshot.get("instrument_type", "")).startswith("INDEX"),
         }
 
+        rag = rag or {}
+        intents = set(rag.get("intents") or ["chart"])
+        chart_question = "chart" in intents
         context_payload = dict(market_snapshot)
         if not asked_patterns:
             context_payload["detected_patterns"] = []
+        if not chart_question:
+            # Knowledge questions: keep the headline numbers, drop the bulky candle tape (faster, cheaper prompt)
+            context_payload.pop("recent_candles", None)
+            context_payload.pop("detected_patterns", None)
+
+        def offline(reason: str) -> Dict[str, Any]:
+            text = None
+            if intents - {"chart"} or market_snapshot.get("error"):
+                text = self._offline_rag_answer(user_query, rag, reason)
+            if text is None:
+                text = self._offline_analysis(user_query, market_snapshot, reason, asked_patterns, asked_levels)
+            return {**base, "answer": text, "source": "offline", "model": None}
 
         if not self.client:
-            reason = "not_configured"
-            return {**base, "answer": self._offline_analysis(user_query, market_snapshot, reason, asked_patterns, asked_levels),
-                    "source": "offline", "model": None}
+            return offline("not_configured")
 
         import hashlib
         last_bar = (market_snapshot.get("recent_candles") or [{}])[-1]
         cache_key = hashlib.sha1(json.dumps([
+            user_key, hashlib.sha1((rag.get("context") or "").encode()).hexdigest(),
             market_snapshot.get("symbol"), market_snapshot.get("timeframe"), query_lower, last_bar,
             [(t.get("role"), (t.get("content") or "")[:200]) for t in (conversation_history or [])[-MAX_HISTORY_TURNS:]],
         ], default=str).encode()).hexdigest()
@@ -308,7 +411,7 @@ class StockAICopilot:
             return {**base, **hit[1], "cached": True}
 
         try:
-            contents = self._build_contents(user_query, context_payload, conversation_history)
+            contents = self._build_contents(user_query, context_payload, conversation_history, rag)
             result = self._call_gemini(contents)
             answer = {"answer": result["text"], "source": "gemini", "model": result["model"]}
             self._answer_cache[cache_key] = (time.time(), answer)
@@ -318,10 +421,7 @@ class StockAICopilot:
             return {**base, **answer}
         except Exception as e:
             logger.error("All Gemini models failed: %s", e)
-            reason = "busy"
-            return {**base,
-                    "answer": self._offline_analysis(user_query, market_snapshot, reason, asked_patterns, asked_levels),
-                    "source": "offline", "model": None}
+            return offline("busy")
 
 
 ai_copilot = StockAICopilot()

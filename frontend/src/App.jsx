@@ -170,6 +170,14 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
+  // Indian indices (NIFTY 50, BANK NIFTY, SENSEX ...) can be charted but never traded
+  const [indexSymbols, setIndexSymbols] = useState(() => new Set(['NIFTY50', 'BANKNIFTY', 'SENSEX', 'FINNIFTY', 'INDIAVIX']));
+  useEffect(() => {
+    apiFetch('/api/market/indices', { auth: false })
+      .then((list) => Array.isArray(list) && setIndexSymbols(new Set(list.map((i) => i.symbol))))
+      .catch(() => {});
+  }, []);
+
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalAction, setModalAction] = useState('BUY');
@@ -353,15 +361,14 @@ export default function App() {
               status: payload.data.status,
             }));
           } else if (payload.type === 'TICK' && payload.data) {
-            // When market is closed, freeze ticks to prevent chart drifting
-            if (marketStatusRef.current && marketStatusRef.current.is_open === false) {
-              return;
-            }
+            // When the market is closed, keep prices frozen - but still accept the first snapshot of a symbol,
+            // otherwise a freshly opened stock/index (not in the watchlist) would show a placeholder price
             const tick = payload.data;
-            setTicks((prev) => ({
-              ...prev,
-              [tick.symbol]: tick,
-            }));
+            const closed = marketStatusRef.current && marketStatusRef.current.is_open === false;
+            setTicks((prev) => {
+              if (closed && prev[tick.symbol]) return prev;
+              return { ...prev, [tick.symbol]: tick };
+            });
           } else if (payload.type === 'ORDERS_TRIGGERED') {
             // A bracket Stoploss or Target price was hit in the market and auto-executed!
             refreshTradingRef.current?.();
@@ -409,6 +416,8 @@ export default function App() {
     low: 1000.0,
     open: 1000.0,
   };
+  const isActiveIndex = indexSymbols.has(activeSymbol) || Boolean(activeTick.is_index);
+  const priceUnit = isActiveIndex ? '' : '₹';
 
   // Dynamic Real-Time Position & Portfolio MTM Computation
   // Recalculates dynamically every time a candle/tick moves for any holding!
@@ -716,12 +725,18 @@ export default function App() {
               </div>
 
               <div>
-                <span className="text-[10px] text-slate-500 font-mono">NSE EQ</span>
+                {isActiveIndex ? (
+                  <span className="text-[10px] font-mono text-amber-400 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded" title="Indices can be charted, watched, backtested and analysed, but not traded">
+                    INDEX · VIEW ONLY
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-slate-500 font-mono">NSE EQ</span>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
                 <span className="font-mono font-bold text-lg text-white">
-                  ₹{activeTick.ltp?.toFixed(2)}
+                  {priceUnit}{activeTick.ltp?.toFixed(2)}
                 </span>
                 <span className={`text-xs font-mono font-semibold flex items-center ${
                   activeTick.change >= 0 ? 'text-trade-green' : 'text-trade-red'
@@ -732,9 +747,9 @@ export default function App() {
 
               {/* Day High / Low / Open */}
               <div className="hidden xl:flex items-center gap-4 text-xs font-mono text-slate-400 ml-4 border-l border-slate-800 pl-4">
-                <span>O: <strong className="text-slate-200">₹{activeTick.open?.toFixed(2)}</strong></span>
-                <span>H: <strong className="text-slate-200">₹{activeTick.high?.toFixed(2)}</strong></span>
-                <span>L: <strong className="text-slate-200">₹{activeTick.low?.toFixed(2)}</strong></span>
+                <span>O: <strong className="text-slate-200">{priceUnit}{activeTick.open?.toFixed(2)}</strong></span>
+                <span>H: <strong className="text-slate-200">{priceUnit}{activeTick.high?.toFixed(2)}</strong></span>
+                <span>L: <strong className="text-slate-200">{priceUnit}{activeTick.low?.toFixed(2)}</strong></span>
               </div>
             </div>
 
@@ -756,20 +771,24 @@ export default function App() {
               </div>
 
               {/* Quick Trade Triggers */}
-              <div className="flex gap-2">
+              <div className="flex gap-2" title={isActiveIndex ? `${activeSymbol} is an index — it can't be bought or sold. Trade its constituent stocks instead.` : undefined}>
                 <button
+                  disabled={isActiveIndex}
                   onClick={() => {
+                    if (isActiveIndex) return;
                     setModalAction('BUY');
                     setModalProductType('CNC');
                     setModalQuantity(10);
                     setIsModalOpen(true);
                   }}
-                  className="bg-trade-green hover:bg-emerald-600 text-white font-bold text-xs px-4 py-1.5 rounded-lg shadow-md shadow-emerald-950/40 flex items-center gap-1 transition-all"
+                  className="bg-trade-green hover:bg-emerald-600 text-white font-bold text-xs px-4 py-1.5 rounded-lg shadow-md shadow-emerald-950/40 flex items-center gap-1 transition-all disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-trade-green"
                 >
                   <ArrowUpRight size={14} /> BUY
                 </button>
                 <button
+                  disabled={isActiveIndex}
                   onClick={() => {
+                    if (isActiveIndex) return;
                     setModalAction('SELL');
                     // Check if user has an open position in activeSymbol to default to its product and quantity
                     const existingPos = (portfolio.positions || []).find((p) => p.symbol === activeSymbol);
@@ -782,7 +801,7 @@ export default function App() {
                     }
                     setIsModalOpen(true);
                   }}
-                  className="bg-trade-red hover:bg-rose-600 text-white font-bold text-xs px-4 py-1.5 rounded-lg shadow-md shadow-rose-950/40 flex items-center gap-1 transition-all"
+                  className="bg-trade-red hover:bg-rose-600 text-white font-bold text-xs px-4 py-1.5 rounded-lg shadow-md shadow-rose-950/40 flex items-center gap-1 transition-all disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-trade-red"
                 >
                   <ArrowDownRight size={14} /> SELL
                 </button>
@@ -893,7 +912,7 @@ export default function App() {
 
       {/* Order Execution Modal */}
       <OrderModal
-        isOpen={isModalOpen}
+        isOpen={isModalOpen && !isActiveIndex}
         onClose={() => setIsModalOpen(false)}
         symbol={activeSymbol}
         currentPrice={activeTick.ltp || 1000}

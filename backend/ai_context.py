@@ -274,7 +274,10 @@ def build_quantitative_market_snapshot(
     # Volume status
     avg_vol_20 = df['volume'].tail(20).mean()
     vol_ratio = (latest['volume'] / (avg_vol_20 + 1e-10))
-    vol_expansion = f"{vol_ratio:.1f}x of 20-period average volume"
+    from indices import is_index as _is_index
+    has_volume = float(df['volume'].sum()) > 0 and not _is_index(symbol)
+    vol_expansion = (f"{vol_ratio:.1f}x of 20-period average volume" if has_volume
+                     else "n/a - this is an index (no traded volume)")
 
     # Patterns & Key Levels
     pattern_data = detect_chart_patterns_and_swings(df[['time', 'open', 'high', 'low', 'close', 'volume']].to_dict('records'))
@@ -349,11 +352,16 @@ def build_quantitative_market_snapshot(
             "position_in_range_pct": round(range_pos_pct, 1),
             "window_change_pct": round(window_change_pct, 2)
         },
-        "volume_and_vwap": {
+        "volume_and_vwap": ({
             "vwap": round(float(vwap), 2),
             "price_vs_vwap": "ABOVE VWAP (Buyers dominate)" if price >= vwap else "BELOW VWAP (Sellers dominate)",
             "volume_expansion": vol_expansion
-        },
+        } if has_volume else {
+            "vwap": None,
+            "price_vs_vwap": "n/a - indices have no volume, so VWAP can't be computed",
+            "volume_expansion": vol_expansion
+        }),
+        "instrument_type": "INDEX (not tradable directly)" if _is_index(symbol) else "EQUITY",
         "key_levels": {
             "nearest_supports": pattern_data.get("supports", []),
             "nearest_resistances": pattern_data.get("resistances", [])

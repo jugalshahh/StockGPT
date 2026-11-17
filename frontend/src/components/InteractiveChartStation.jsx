@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   createChart,
   CandlestickSeries,
@@ -359,6 +359,7 @@ export default function InteractiveChartStation({
   const [showEMA21, setShowEMA21] = useState(true);
   const [showEMA50, setShowEMA50] = useState(false);
   const [showVWAP, setShowVWAP] = useState(true);
+  const candlesHaveVolume = useMemo(() => (candles || []).some((c) => (c.volume || 0) > 0), [candles]);
   const [showRSI, setShowRSI] = useState(false);
 
   // References to keep plugin renderer synchronized with latest React state
@@ -793,9 +794,11 @@ export default function InteractiveChartStation({
     }
 
     // VWAP
+    // Indices (NIFTY 50, SENSEX...) report no volume, so VWAP doesn't exist for them: hide it
+    const hasVolume = uniqueCandles.some((c) => (c.volume || 0) > 0);
     if (vwapSeriesRef.current) {
-      vwapSeriesRef.current.applyOptions({ visible: showVWAP });
-      if (showVWAP) vwapSeriesRef.current.setData(calculateVWAP(uniqueCandles));
+      vwapSeriesRef.current.applyOptions({ visible: showVWAP && hasVolume });
+      vwapSeriesRef.current.setData(showVWAP && hasVolume ? calculateVWAP(uniqueCandles) : []);
     }
 
     // RSI
@@ -1309,8 +1312,10 @@ export default function InteractiveChartStation({
             {/* VWAP */}
             <button
               onClick={() => setShowVWAP(!showVWAP)}
-              className={`px-2 py-0.5 rounded text-[11px] font-mono font-medium transition-colors border ${
-                showVWAP ? 'bg-blue-950/70 border-blue-500 text-blue-300' : 'bg-dark-800 border-slate-700 text-slate-500 hover:text-slate-300'
+              disabled={!candlesHaveVolume}
+              title={candlesHaveVolume ? 'Toggle VWAP' : 'VWAP needs volume — not available for indices'}
+              className={`px-2 py-0.5 rounded text-[11px] font-mono font-medium transition-colors border disabled:opacity-40 disabled:cursor-not-allowed ${
+                showVWAP && candlesHaveVolume ? 'bg-blue-950/70 border-blue-500 text-blue-300' : 'bg-dark-800 border-slate-700 text-slate-500 hover:text-slate-300'
               }`}
             >
               VWAP

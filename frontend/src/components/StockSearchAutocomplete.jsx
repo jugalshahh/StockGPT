@@ -18,9 +18,12 @@ export default function StockSearchAutocomplete({
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const wrapperRef = useRef(null);
   const inputRef = useRef(null);
+  // Only open the dropdown for text the user typed (not on page load or after picking a result)
+  const userTypedRef = useRef(false);
 
   // Sync internal query when external value changes
   useEffect(() => {
+    userTypedRef.current = false;
     setQuery(value);
   }, [value]);
 
@@ -40,7 +43,7 @@ export default function StockSearchAutocomplete({
         if (res.ok) {
           const data = await res.json();
           setSuggestions(data);
-          setIsOpen(true);
+          setIsOpen(userTypedRef.current);
           setSelectedIndex(-1);
         }
       } catch (err) {
@@ -65,6 +68,7 @@ export default function StockSearchAutocomplete({
   }, []);
 
   const handleSelect = (item) => {
+    userTypedRef.current = false;
     setQuery(item.symbol);
     setIsOpen(false);
     if (onChange) onChange(item.symbol);
@@ -75,7 +79,10 @@ export default function StockSearchAutocomplete({
     if (!isOpen || suggestions.length === 0) {
       if (e.key === 'Enter') {
         if (query.trim() && onSelect) {
-          onSelect({ symbol: query.trim().toUpperCase(), name: query.trim().toUpperCase() });
+          // "NIFTY 50" -> "NIFTY50": symbols never contain spaces
+          const sym = query.trim().toUpperCase().replace(/\s+/g, '');
+          userTypedRef.current = false;
+          onSelect({ symbol: sym, name: sym });
         }
       }
       return;
@@ -111,6 +118,7 @@ export default function StockSearchAutocomplete({
           placeholder={placeholder}
           onChange={(e) => {
             const val = e.target.value.toUpperCase();
+            userTypedRef.current = true;
             setQuery(val);
             if (onChange) onChange(val);
           }}
@@ -152,9 +160,15 @@ export default function StockSearchAutocomplete({
                     {item.name}
                   </span>
                 </div>
-                <div className="shrink-0 text-[10px] text-slate-500 font-mono uppercase">
-                  EQUITY
-                </div>
+                {item.type === 'INDEX' ? (
+                  <div className="shrink-0 text-[10px] font-mono uppercase text-amber-400/90" title="Indices can be charted but not traded">
+                    INDEX
+                  </div>
+                ) : (
+                  <div className="shrink-0 text-[10px] text-slate-500 font-mono uppercase">
+                    EQUITY
+                  </div>
+                )}
               </div>
             );
           })}

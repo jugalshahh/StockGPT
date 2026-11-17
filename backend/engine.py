@@ -73,6 +73,9 @@ class PaperTradingEngine:
         Supports Zerodha-style Stoploss (SL) and Target (OCO / GTT) legs.
         """
         symbol = symbol.upper().strip()
+        from indices import is_index
+        if is_index(symbol):
+            raise OrderExecutionError(f"{symbol} is an index and can't be traded directly.")
         if quantity <= 0:
             raise OrderExecutionError("Quantity must be greater than zero.")
         if price <= 0:
