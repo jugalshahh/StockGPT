@@ -306,6 +306,34 @@ def tool_trade_summary(session: Session, user, query: str) -> List[Doc]:
     return docs
 
 
+# ------------------------------------------------------------------ strategy alerts
+
+def tool_alerts(session: Session, user) -> List[Doc]:
+    """The user's strategy alerts and what they fired recently."""
+    from models import AlertEvent, StrategyAlert
+    alerts = session.exec(select(StrategyAlert).where(StrategyAlert.user_id == user.id)).all()
+    if not alerts:
+        return [Doc(kind="alerts", title="Your strategy alerts", text="You have no strategy alerts yet. Create one from "
+                    "Strategy Lab with the Create alert button.", meta={"source": "Strategy alerts"})]
+    lines = []
+    for a in alerts:
+        rule = f"preset {a.preset}" if a.mode == "preset" else ("Python script" if a.mode == "python" else f"entry '{a.entry_rule}', exit '{a.exit_rule}'")
+        state = "LONG" if a.position > 0 else "SHORT" if a.position < 0 else "FLAT"
+        lines.append(f"- {a.name}: {a.symbol} {a.interval}, {rule}, {'ACTIVE' if a.active else 'PAUSED'}, "
+                     f"{'paper-trades ' + str(a.quantity) + ' ' + a.product_type if a.action == 'paper' else 'notify only'}, "
+                     f"strategy currently {state}, fired {a.trigger_count} times"
+                     + (f", last error: {a.last_error}" if a.last_error else "") + ".")
+    events = session.exec(select(AlertEvent).where(AlertEvent.user_id == user.id).order_by(AlertEvent.id.desc()).limit(10)).all()
+    if events:
+        lines.append("Recent alert events (newest first): " + "; ".join(
+            f"{e.created_at.astimezone(IST):%d %b %H:%M} {e.action} {e.symbol} @ {e.price}"
+            + (f" ({e.order_status})" if e.order_status else "") for e in events) + ".")
+    else:
+        lines.append("No alert has fired yet.")
+    return [Doc(kind="alerts", title="Your strategy alerts", text="\n".join(lines), symbols=tuple({a.symbol for a in alerts}),
+                meta={"source": "Strategy alerts"})]
+
+
 # ------------------------------------------------------------------ backtest from chat
 
 _PRESET_WORDS = [(r"golden cross|sma ?50.{0,10}200|200 ?sma", "GOLDEN_CROSS"), (r"\brsi\b", "RSI"),

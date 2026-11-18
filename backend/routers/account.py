@@ -117,6 +117,11 @@ def _touch(session: Session, user: User):
 
 
 def _purge_user(session: Session, user: User):
+    from models import AlertEvent, StrategyAlert
+    for model in (AlertEvent, StrategyAlert):
+        for row in session.exec(select(model).where(model.user_id == user.id)).all():
+            session.delete(row)
+        session.flush()
     for model in (TradeJournal, Trade):
         for row in session.exec(select(model).where(model.user_id == user.id)).all():
             session.delete(row)

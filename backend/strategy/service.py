@@ -50,6 +50,27 @@ def run(
     except ValueError as e:
         raise BacktestError(str(e))
 
+    signals, label, entry_rule, exit_rule, short_entry_rule, short_exit_rule = compute_signals(
+        df, mode, preset, entry_rule, exit_rule, short_entry_rule, short_exit_rule, code, cfg)
+
+    want = build_intents(df, signals, cfg.direction)
+    result = simulate(df, want, cfg, symbol, interval)
+    result.update({
+        "strategy": label,
+        "mode": mode,
+        "period": period,
+        "rules": {"entry": entry_rule, "exit": exit_rule, "short_entry": short_entry_rule, "short_exit": short_exit_rule} if mode != "python" else None,
+        "notes": [n for n in [note] if n],
+    })
+    if result["total_trades"] == 0:
+        result["notes"].append("No trades were triggered. Loosen the entry rule or test a longer period.")
+    return result
+
+
+def compute_signals(df, mode: str, preset: Optional[str], entry_rule: str, exit_rule: str, short_entry_rule: str,
+                    short_exit_rule: str, code: str, cfg: BacktestSettings):
+    """Strategy -> raw signals. Shared by the backtester and live strategy alerts so both see identical signals.
+    Returns (signals, label, entry_rule, exit_rule, short_entry_rule, short_exit_rule)."""
     label = ""
     try:
         if mode == "python":
@@ -64,30 +85,18 @@ def run(
                 short_entry_rule = short_exit_rule = ""
             else:
                 label = "Custom rules"
-            if not entry_rule.strip():
+            if not (entry_rule or "").strip():
                 raise BacktestError("Please write an entry rule.")
             ev = RuleEvaluator(df)
             signals = {"entry": ev.evaluate(entry_rule)}
-            if exit_rule.strip():
+            if (exit_rule or "").strip():
                 signals["exit"] = ev.evaluate(exit_rule)
             elif not (cfg.stop_loss_pct or cfg.take_profit_pct or cfg.trailing_stop_pct or cfg.max_bars_in_trade):
                 raise BacktestError("Add an exit rule, or a stop-loss / target / time exit so trades can close.")
-            if short_entry_rule.strip():
+            if (short_entry_rule or "").strip():
                 signals["short_entry"] = ev.evaluate(short_entry_rule)
-                if short_exit_rule.strip():
+                if (short_exit_rule or "").strip():
                     signals["short_exit"] = ev.evaluate(short_exit_rule)
     except (RuleError, StrategyCodeError) as e:
         raise BacktestError(str(e))
-
-    want = build_intents(df, signals, cfg.direction)
-    result = simulate(df, want, cfg, symbol, interval)
-    result.update({
-        "strategy": label,
-        "mode": mode,
-        "period": period,
-        "rules": {"entry": entry_rule, "exit": exit_rule, "short_entry": short_entry_rule, "short_exit": short_exit_rule} if mode != "python" else None,
-        "notes": [n for n in [note] if n],
-    })
-    if result["total_trades"] == 0:
-        result["notes"].append("No trades were triggered. Loosen the entry rule or test a longer period.")
-    return result
+    return signals, label, entry_rule, exit_rule, short_entry_rule, short_exit_rule

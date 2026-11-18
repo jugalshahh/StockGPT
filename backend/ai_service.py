@@ -29,7 +29,7 @@ TRANSIENT_MARKERS = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloa
                      "Connection", "temporarily")
 
 # Live documents produced at question time (rag/live.py, rag/deep.py)
-LIVE_KINDS = ("candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot",
+LIVE_KINDS = ("alerts", "candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot",
               "status", "market", "movers", "screener")
 
 MAX_HISTORY_TURNS = 8          # last N user/assistant messages kept for follow-ups
@@ -97,6 +97,7 @@ LIVE DATA (fetched at question time - treat as the freshest truth):
 - (trade_summary) a reconstructed round trip: entry, exit, holding time, P&L, charges, best/worst excursion
   while open, chart state at entry, move since exit and the journal. Summarise it as a coach: what went well,
   what to improve, and one concrete rule for next time.
+- (alerts) the user's strategy alerts (state, settings) and recently fired alert events.
 - (backtest) a Strategy Lab backtest result; compare it with buy & hold and flag weak spots (drawdown, few trades).
 - The LIVE CHART SNAPSHOT is only the chart the user has open. If the question is about another symbol,
   answer from LIVE DATA for that symbol and do not say you lack its data. Mention the open chart only if useful.

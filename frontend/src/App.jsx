@@ -14,9 +14,12 @@ import {
   LogOut,
   Sparkles,
   Bot,
-  Plus
+  Plus,
+  Bell
 } from 'lucide-react';
 import AddFundsModal from './components/AddFundsModal';
+import AlertsCenter from './components/alerts/AlertsCenter';
+import useAlertFeed from './hooks/useAlertFeed';
 import InteractiveChartStation from './components/InteractiveChartStation';
 import Watchlist from './components/Watchlist';
 import OrderModal from './components/OrderModal';
@@ -179,6 +182,18 @@ export default function App() {
       .then((list) => Array.isArray(list) && setIndexSymbols(new Set(list.map((i) => i.symbol))))
       .catch(() => {});
   }, []);
+
+  // Strategy alerts: feed (toasts + bell), manager modal and chart signal markers
+  const [isAlertsOpen, setIsAlertsOpen] = useState(false);
+  const [signalMarkers, setSignalMarkers] = useState(null);
+  const refreshAfterAlertOrderRef = useRef(null);
+  const alertFeed = useAlertFeed(currentUser, () => refreshAfterAlertOrderRef.current?.());
+  const showSignalsOnChart = (prev) => {
+    if (!prev) return;
+    setSignalMarkers(prev);
+    setActiveSymbol(prev.symbol);
+    if (['1m', '5m', '15m', '1h', '1d'].includes(prev.interval)) setTimeframe(prev.interval);
+  };
 
   // Modal State
   const [isAddFundsOpen, setIsAddFundsOpen] = useState(false);
@@ -509,6 +524,9 @@ export default function App() {
     }
   };
 
+  // An alert placed a paper order: refresh portfolio, orders and trades
+  refreshAfterAlertOrderRef.current = () => { fetchPortfolio(); fetchOrders(); fetchTrades(); };
+
   const isProfit = livePortfolio.total_pnl >= 0;
 
 
@@ -629,6 +647,20 @@ export default function App() {
 
           {/* Action Tools Cluster: AI Copilot, Strategy Lab, News Screener */}
           <div className="flex items-center gap-2">
+            {/* Strategy alerts bell */}
+            <button
+              onClick={() => setIsAlertsOpen(true)}
+              className="relative p-2 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-amber-300 border border-slate-700/70 hover:border-amber-500/40 rounded-lg transition-all"
+              title="Strategy alerts"
+              aria-label={`Strategy alerts${alertFeed.unread ? `, ${alertFeed.unread} unread` : ''}`}
+            >
+              <Bell size={14} />
+              {alertFeed.unread > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-amber-950 text-[9px] font-black flex items-center justify-center">
+                  {alertFeed.unread > 99 ? '99+' : alertFeed.unread}
+                </span>
+              )}
+            </button>
             <button
               onClick={() => setIsAICopilotOpen((prev) => !prev)}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
@@ -835,7 +867,18 @@ export default function App() {
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
               highlightRequest={highlightRequest}
+              signalMarkers={signalMarkers}
             />
+
+            {/* Strategy signals overlay chip */}
+            {signalMarkers && signalMarkers.symbol === activeSymbol && (
+              <div className="absolute top-12 left-14 z-20 flex items-center gap-2 bg-dark-900/90 border border-amber-500/40 rounded-lg px-2.5 py-1 text-[11px] text-amber-200 shadow-lg">
+                <Bell size={11} />
+                <span className="font-semibold">{signalMarkers.strategy}</span>
+                <span className="text-slate-400 font-mono">{signalMarkers.interval} · {signalMarkers.signals?.length || 0} signals</span>
+                <button onClick={() => setSignalMarkers(null)} className="text-slate-400 hover:text-white ml-1" aria-label="Hide signals">✕</button>
+              </div>
+            )}
 
             {/* AI Copilot Resizable Floating Window */}
             {isAICopilotOpen && (
@@ -965,9 +1008,42 @@ export default function App() {
           <StrategyLab
             activeSymbol={activeSymbol}
             onClose={() => setIsStrategyLabOpen(false)}
+            onShowSignals={(prev) => { showSignalsOnChart(prev); setIsStrategyLabOpen(false); }}
+            onAlertCreated={() => {}}
           />
         </Suspense>
       )}
+
+      {/* Strategy alerts manager + log */}
+      {isAlertsOpen && (
+        <AlertsCenter
+          onClose={() => setIsAlertsOpen(false)}
+          events={alertFeed.events}
+          onMarkRead={alertFeed.markRead}
+          onShowOnChart={showSignalsOnChart}
+          onOpenStrategyLab={() => { setIsAlertsOpen(false); setIsStrategyLabOpen(true); }}
+        />
+      )}
+
+      {/* Live alert toasts */}
+      <div className="fixed bottom-4 right-4 z-[80] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none" aria-live="assertive">
+        {alertFeed.toasts.map((t) => {
+          const up = t.action === 'BUY' || t.action === 'BUY_TO_COVER';
+          return (
+            <div key={t.id} className={`pointer-events-auto rounded-xl border p-3 shadow-2xl backdrop-blur-md ${up ? 'bg-emerald-950/95 border-emerald-500/60' : 'bg-rose-950/95 border-rose-500/60'}`}>
+              <div className="flex items-center gap-2">
+                <Bell size={13} className={up ? 'text-emerald-300' : 'text-rose-300'} />
+                <span className={`text-xs font-black ${up ? 'text-emerald-200' : 'text-rose-200'}`}>{t.action.replace(/_/g, ' ')} {t.symbol}</span>
+                <span className="text-xs font-mono text-white">@ {t.price}</span>
+                <button onClick={() => alertFeed.dismiss(t.id)} className="ml-auto text-slate-400 hover:text-white text-xs" aria-label="Dismiss">✕</button>
+              </div>
+              <div className="mt-1 text-[11px] text-slate-200 leading-snug">{t.message}</div>
+              {t.order_status && <div className="mt-1 text-[10px] font-mono text-amber-200">Paper: {t.order_status}</div>}
+              <button onClick={() => { setActiveSymbol(t.symbol); alertFeed.dismiss(t.id); }} className="mt-1.5 text-[10px] text-sky-300 hover:text-sky-200 underline">Open {t.symbol} chart</button>
+            </div>
+          );
+        })}
+      </div>
 
       {/* Real-Time Financial News & Intelligence Screener Station */}
       {isNewsScreenerOpen && (

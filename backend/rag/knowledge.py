@@ -46,6 +46,21 @@ HELP_DOCS: List[Dict[str, str]] = [
              "Screener stories, the earnings calendar, market and sector moves, watchlist movers, your portfolio, a "
              "trade report for any period, a review of your last trade(s), backtests of preset strategies and a "
              "position-size calculator. Figures in AI answers are automatically fact-checked against this data."},
+    {"title": "Strategy alerts (TradingView-style scripts and buy/sell alerts)",
+     "text": "Build a strategy in Strategy Lab (a preset, your own rules like crossover(ema(close,9), ema(close,21)), or an "
+             "uploaded Python generate_signals script), backtest it, then press Create alert. Pick the timeframe (1m, 5m, "
+             "15m, 30m, 1h or 1d), choose Notify me or Notify + paper trade (places the order on your paper terminal, long "
+             "side, with the strategy's stop-loss/target as bracket orders) and optionally a webhook URL that receives each "
+             "alert as JSON (the TradingView-style bridge to your own broker tools - StockGPT never places real-money "
+             "orders). Alerts use exactly the same engine as the backtester, evaluate only closed candles (no repainting) "
+             "and never trade on old signals. Manage alerts and read the alert log from the bell icon in the top bar; use "
+             "'Show signals on chart' to see BUY/SELL arrows on the chart. Up to 25 active alerts."},
+    {"title": "Going from paper trading to live trading",
+     "text": "Recommended path: backtest the strategy in Strategy Lab over several years and timeframes, then run it as an "
+             "alert with Notify + paper trade for a few weeks and compare live results with the backtest (Trade report and "
+             "Journal). Only then send alerts to your own broker bridge through the alert webhook, starting with small size. "
+             "Intraday alerts run during market hours; on the free Render plan keep the site open or add an uptime monitor "
+             "pinging /api/health so the server doesn't sleep."},
     {"title": "Trading journal",
      "text": "Every trade in the Trade Book has an Add/Edit journal button. Record the setup (e.g. Breakout, Pullback), "
              "your thesis (why you took it), emotion (Calm, Confident, FOMO, Fear, Greed, Revenge), a 1-5 execution "

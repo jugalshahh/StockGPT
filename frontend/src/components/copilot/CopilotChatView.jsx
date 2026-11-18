@@ -84,7 +84,7 @@ const KIND_LABEL = {
   strategy: 'Strategy', stats: 'Your stats',
   quote: 'Live price', snapshot: 'Technicals', market: 'Market', movers: 'Movers', status: 'Market status',
   screener: 'Screener', trades_report: 'Trade report', portfolio: 'Portfolio', calc: 'Calculator',
-  candle: 'Candle data', trade_summary: 'Trade review', backtest: 'Backtest'
+  candle: 'Candle data', trade_summary: 'Trade review', backtest: 'Backtest', alerts: 'Alerts'
 };
 const LIVE_STYLE = 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10';
 const KIND_STYLE = {

@@ -261,6 +261,106 @@ def simulate(df: pd.DataFrame, want: np.ndarray, settings: BacktestSettings, sym
     return _to_builtin(_metrics(df, equity, trades, settings, symbol, interval, in_market))
 
 
+def signal_events(df: pd.DataFrame, want: np.ndarray, settings: BacktestSettings) -> Tuple[List[Dict[str, Any]], int]:
+    """
+    Replays exactly the position logic of `simulate` (same decisions, stops, targets, trailing stops, time exits
+    and intraday square-off) but records ALERT events instead of fills:
+
+      * strategy signals are stamped on the bar whose CLOSE produced them (that's when an alert fires;
+        the backtest fills them at the next bar's open)
+      * protective exits (stop / target / trailing / time / session) are stamped on the bar where they hit
+
+    Returns (events, position_after_last_bar). The decision of the LAST closed bar is included as an event,
+    which is what a live alert fires on. Only closed bars must be passed in (no repainting).
+    """
+    o, h, l, c = (df[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
+    idx = df.index
+    n = len(df)
+    is_intraday_bars = len(idx) > 1 and (idx[1] - idx[0]) < pd.Timedelta(days=1)
+    dates = idx.normalize() if isinstance(idx, pd.DatetimeIndex) else None
+    events: List[Dict[str, Any]] = []
+    pos = 0
+    entry_px = peak = trough = 0.0
+    entry_i = 0
+
+    def ev(i, action, price, reason):
+        events.append({"bar_time": idx[i], "action": action, "price": round(float(price), 2), "reason": reason, "bar_index": i})
+
+    def decide(i, w):
+        """Signal on the close of bar i -> event at bar i; returns the position it leads to."""
+        nonlocal pos
+        new = pos
+        if w in (1, -1):
+            new = w
+        elif w == 0:
+            new = 0
+        elif w == -3 and pos > 0:
+            new = 0
+        elif w == 3 and pos < 0:
+            new = 0
+        if new == pos:
+            return
+        if pos > 0:
+            ev(i, "SELL", c[i], "exit long (signal)")
+        elif pos < 0:
+            ev(i, "BUY_TO_COVER", c[i], "exit short (signal)")
+        if new > 0:
+            ev(i, "BUY", c[i], "long entry (signal)")
+        elif new < 0:
+            ev(i, "SELL_SHORT", c[i], "short entry (signal)")
+
+    for i in range(n):
+        if i > 0:
+            w = int(want[i - 1])
+            before = pos
+            decide(i - 1, w)
+            # apply at this bar's open, same as simulate()
+            if w in (1, -1):
+                pos = w
+            elif w == 0 or (w == -3 and pos > 0) or (w == 3 and pos < 0):
+                pos = 0
+            if pos != 0 and pos != before:
+                slip = settings.slippage_bps / 10000.0  # same slipped entry price simulate() uses for stops/targets
+                entry_px = o[i] * (1 + slip) if pos > 0 else o[i] * (1 - slip)
+                entry_i = i
+                peak = trough = entry_px
+        if pos != 0:
+            long = pos > 0
+            fixed = trail = None
+            if settings.stop_loss_pct:
+                fixed = entry_px * (1 - settings.stop_loss_pct / 100) if long else entry_px * (1 + settings.stop_loss_pct / 100)
+            if settings.trailing_stop_pct:
+                trail = peak * (1 - settings.trailing_stop_pct / 100) if long else trough * (1 + settings.trailing_stop_pct / 100)
+            cands = [x for x in (fixed, trail) if x is not None]
+            stop = (max(cands) if long else min(cands)) if cands else None
+            target = None
+            if settings.take_profit_pct:
+                target = entry_px * (1 + settings.take_profit_pct / 100) if long else entry_px * (1 - settings.take_profit_pct / 100)
+            if stop is not None and ((long and l[i] <= stop) or (not long and h[i] >= stop)):
+                ev(i, "SELL" if long else "BUY_TO_COVER", min(o[i], stop) if long else max(o[i], stop),
+                   "trailing stop hit" if (trail is not None and stop == trail and stop != fixed) else "stop-loss hit")
+                pos = 0
+            elif target is not None and ((long and h[i] >= target) or (not long and l[i] <= target)):
+                ev(i, "SELL" if long else "BUY_TO_COVER", max(o[i], target) if long else min(o[i], target), "target hit")
+                pos = 0
+            if pos != 0:
+                peak, trough = max(peak, h[i]), min(trough, l[i])
+        if pos != 0 and settings.max_bars_in_trade and (i - entry_i + 1) >= settings.max_bars_in_trade:
+            ev(i, "SELL" if pos > 0 else "BUY_TO_COVER", c[i], "time exit")
+            pos = 0
+        if pos != 0 and settings.intraday and is_intraday_bars and dates is not None and i < n - 1 and dates[i + 1] != dates[i]:
+            ev(i, "SELL" if pos > 0 else "BUY_TO_COVER", c[i], "intraday square-off")
+            pos = 0
+    if n:
+        decide(n - 1, int(want[n - 1]))  # the live decision on the latest closed bar
+        w = int(want[n - 1])
+        if w in (1, -1):
+            pos = w
+        elif w == 0 or (w == -3 and pos > 0) or (w == 3 and pos < 0):
+            pos = 0
+    return events, pos
+
+
 def _to_builtin(obj):
     """Recursively converts numpy scalars/NaN to JSON-safe Python values."""
     if isinstance(obj, dict):

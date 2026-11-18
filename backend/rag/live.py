@@ -66,6 +66,8 @@ RX = {
                           r"\blast\s+\d{1,2}\s+trades\b", re.I),
     "backtest": re.compile(r"\b(back-?test\w*|test (?:a |the |an )?(?:strategy|ema|rsi|macd|supertrend|breakout|bollinger|"
                            r"golden cross|crossover)|how would .{1,40} strategy (?:have )?(?:done|performed))\b", re.I),
+    "alerts": re.compile(r"(my alerts?|alerts? (?:fired|triggered|status|log)|did (?:any|my) alerts?|strategy alerts?|"
+                         r"which alerts?|signals? (?:fired|triggered))", re.I),
     "compare": re.compile(r"\b(compare|comparison|vs\.?|versus|better (?:buy|stock|pick|investment)|which (?:one )?is better)\b", re.I),
 }
 
@@ -643,6 +645,9 @@ def plan_and_fetch(query: str, rag: Dict[str, Any], session: Optional[Session], 
 
     # Per-user tools run on the request's DB session (sequentially, after the parallel ones)
     user_tools = []
+    if user is not None and session is not None and "alerts" in hit:
+        from rag.deep import tool_alerts
+        user_tools.append(("alerts", lambda: tool_alerts(session, user)))
     if user is not None and session is not None and "summary" in hit:
         user_tools.append(("trade_summary", lambda: tool_trade_summary(session, user, query)))
     if user is not None and session is not None and personal:
@@ -669,7 +674,7 @@ def plan_and_fetch(query: str, rag: Dict[str, Any], session: Optional[Session], 
         except Exception as e:
             logger.warning("live tool %s failed: %s", name, e)
 
-    order = ["candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot", "status", "market", "movers", "earnings", "screener", "news"]
+    order = ["alerts", "candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot", "status", "market", "movers", "earnings", "screener", "news"]
     docs.sort(key=lambda d: order.index(d.kind) if d.kind in order else len(order))
     needs_login = personal and user is None
     return docs, {"tools": used, "about_active": about_active, "other_symbols": others,

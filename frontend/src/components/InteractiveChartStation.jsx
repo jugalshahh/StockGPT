@@ -5,7 +5,8 @@ import {
   LineSeries,
   HistogramSeries,
   ColorType,
-  CrosshairMode
+  CrosshairMode,
+  createSeriesMarkers
 } from 'lightweight-charts';
 import {
   MousePointer,
@@ -319,9 +320,12 @@ export default function InteractiveChartStation({
   isMarketOpen = true,
   timeframe = '5m',
   highlightRequest = null,
+  signalMarkers = null,
 }) {
   const chartContainerRef = useRef(null);
   const rsiContainerRef = useRef(null);
+  const markersApiRef = useRef(null);
+  const zoomedForRef = useRef(null);
 
   // Chart & Series Instances
   const chartRef = useRef(null);
@@ -414,6 +418,49 @@ export default function InteractiveChartStation({
 
     pluginRef.current?.requestUpdate();
   }, [symbol]);
+
+  // Strategy-alert signals drawn as TradingView-style arrows. Each signal snaps to the chart candle that contains
+  // its bar time, so markers line up even when the chart timeframe differs from the alert's timeframe.
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    try {
+      if (!markersApiRef.current) markersApiRef.current = createSeriesMarkers(series, []);
+      const list = signalMarkers?.signals || [];
+      if (!list.length || !candles?.length || (signalMarkers.symbol && signalMarkers.symbol !== symbol)) {
+        markersApiRef.current.setMarkers([]);
+        return;
+      }
+      const times = candles.map((c) => c.time);
+      const snap = (t) => {
+        let lo = 0, hi = times.length - 1, ans = -1;
+        while (lo <= hi) { const mid = (lo + hi) >> 1; if (times[mid] <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+        return ans >= 0 ? times[ans] : null;
+      };
+      const STYLE = {
+        BUY: { position: 'belowBar', color: '#089981', shape: 'arrowUp', text: 'BUY' },
+        BUY_TO_COVER: { position: 'belowBar', color: '#22d3ee', shape: 'arrowUp', text: 'COVER' },
+        SELL: { position: 'aboveBar', color: '#f23645', shape: 'arrowDown', text: 'SELL' },
+        SELL_SHORT: { position: 'aboveBar', color: '#f97316', shape: 'arrowDown', text: 'SHORT' },
+      };
+      const seen = new Set();
+      const markers = list
+        .map((s) => ({ s, t: snap(s.time) }))
+        .filter(({ t, s }) => t !== null && !seen.has(`${t}-${s.action}`) && seen.add(`${t}-${s.action}`))
+        .map(({ s, t }) => ({ time: t, ...STYLE[s.action], text: `${STYLE[s.action]?.text || s.action} ${s.price}` }))
+        .sort((a, b) => a.time - b.time);
+      markersApiRef.current.setMarkers(markers);
+      window.__stockgptSignalMarkers = markers.length; // lets tests confirm the overlay rendered
+      // First time a signal set is shown: zoom to the latest ~150 bars so the arrows are readable
+      if (markers.length && zoomedForRef.current !== signalMarkers && chartRef.current) {
+        zoomedForRef.current = signalMarkers;
+        const n = candles.length;
+        chartRef.current.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 3 });
+      }
+    } catch (e) {
+      console.warn('Could not draw alert markers', e);
+    }
+  }, [signalMarkers, candles, symbol]);
 
   // Handle external AI Pattern Highlight requests (temporary pulse / highlight)
   useEffect(() => {
@@ -596,6 +643,7 @@ export default function InteractiveChartStation({
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
+    markersApiRef.current = null; // markers attach to this new series on the next marker update
     volumeSeriesRef.current = volumeSeries;
     ema9SeriesRef.current = ema9;
     ema21SeriesRef.current = ema21;

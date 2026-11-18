@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity, Play, X, Code2, ListChecks, Sparkles, Upload, FileCode, CheckCircle2, AlertTriangle,
-  Loader2, Save, Trash2, BookMarked, ChevronDown, ChevronRight, RotateCcw
+  Loader2, Save, Trash2, BookMarked, ChevronDown, ChevronRight, RotateCcw, Bell
 } from 'lucide-react';
+import CreateAlertModal from './alerts/CreateAlertModal';
 import { apiFetch, getToken } from '../api';
 import StockSearchAutocomplete from './StockSearchAutocomplete';
 import BacktestResults from './strategy-lab/BacktestResults';
@@ -48,8 +49,9 @@ function ValidationBadge({ state }) {
   return <span className="flex items-start gap-1 text-[10px] text-rose-300"><AlertTriangle size={11} className="mt-px shrink-0" /> {state.error}</span>;
 }
 
-export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose }) {
+export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose, onShowSignals, onAlertCreated }) {
   const [catalogue, setCatalogue] = useState(null);
+  const [alertDraft, setAlertDraft] = useState(null);
   const [mode, setMode] = useState('preset'); // preset | rules | python
   const [symbol, setSymbol] = useState(activeSymbol);
   const [barInterval, setBarInterval] = useState('1d');
@@ -368,6 +370,19 @@ export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose }) {
               >
                 {loading ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} {loading ? 'Running backtest…' : 'Run backtest'}
               </button>
+              <button
+                onClick={() => setAlertDraft({
+                  symbol: symbol.trim().toUpperCase(), interval: barInterval, mode, preset,
+                  entry_rule: entryRule, exit_rule: exitRule, short_entry_rule: shortEntry, short_exit_rule: shortExit,
+                  code: mode === 'python' ? code : '', settings,
+                  label: mode === 'preset' ? (presetObj?.label || preset) : mode === 'python' ? (fileName || 'Python script') : 'Custom rules',
+                })}
+                disabled={!canRun || !isLoggedIn}
+                title={isLoggedIn ? 'Turn this strategy into a live BUY/SELL alert' : 'Log in to create alerts'}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/90 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-400 text-amber-950 text-xs font-bold"
+              >
+                <Bell size={14} /> Create alert
+              </button>
               <span className="text-[11px] text-slate-500 hidden sm:block">Signals fill at the next bar's open · stops checked intrabar · NSE charges included</span>
             </div>
             <div className="flex-1 overflow-y-auto p-4">
@@ -391,6 +406,14 @@ export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose }) {
           </div>
         </div>
       </div>
+      {alertDraft && (
+        <CreateAlertModal
+          strategy={alertDraft}
+          onClose={() => setAlertDraft(null)}
+          onCreated={(a) => onAlertCreated?.(a)}
+          onShowOnChart={onShowSignals}
+        />
+      )}
     </div>
   );
 }

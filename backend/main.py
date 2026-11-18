@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from models import engine, create_db_and_tables, describe_database, storage_is_temporary, IS_SQLITE
 from routers.account import router as account_router, cleanup_stale_guests
 from routers.strategy import router as strategy_router
+from routers.alerts import router as alerts_router
 from market_data import market_data
 from streamer import stream_manager
 from news_service import news_service
@@ -43,6 +44,7 @@ app.add_middleware(
 
 app.include_router(account_router)
 app.include_router(strategy_router)
+app.include_router(alerts_router)
 
 @app.on_event("startup")
 def on_startup():
@@ -81,6 +83,10 @@ def on_startup():
             logger.error(f"Could not warm up Copilot RAG: {e}")
     import threading
     threading.Thread(target=_seed_then_warm, name="startup-seed", daemon=True).start()
+    # Strategy alerts: evaluate every active alert on each newly closed bar
+    if os.environ.get("DISABLE_ALERTS") != "1":
+        from alerts import alert_runner
+        alert_runner.start()
 
 # ==================== MARKET DATA ENDPOINTS ====================
 

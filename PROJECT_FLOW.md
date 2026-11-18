@@ -129,6 +129,15 @@ Accessible via top navigation **"News & Screener"**:
 - **News**: very bullish/bearish (sentiment + HIGH/CRITICAL impact or P0/P1) cards are green/red. Sentiment v5 weights headlines double and scores price-move phrases ("2-year low", "jumps 9%").
 - Dropdown options forced dark (`index.css`); full NSE company list seeded on startup.
 
+### J. Strategy alerts (TradingView-style) - 2026-11-19
+- **Engine** (`alerts.py`): the alert's strategy (preset / rules / Python) runs through `compute_signals -> build_intents -> signal_events`. `signal_events` replays `simulate()`'s exact position logic (stops, targets, trailing stops, time exits, square-off) and stamps signals on the bar whose close produced them. It was verified trade-for-trade against the backtester on 600 real-data runs (5 stocks x 3 timeframes x 8 presets x 5 risk settings).
+- **Closed bars only**: the forming candle is dropped, so alerts never repaint. Creating an alert arms it on the latest closed bar without firing history. After downtime, missed signals are logged as "missed" and never auto-traded.
+- **Runner**: background thread every 15s. Intraday alerts are checked during market hours plus 15 minutes after the close; daily alerts after 15:35 IST. Disable with `DISABLE_ALERTS=1`.
+- **Actions**: notify (toast, sound, browser notification, bell badge); optional paper order (long side, with the strategy's SL/TP as bracket legs; exits cancel pending legs); optional webhook POST with JSON (SSRF-guarded, public http(s) only). StockGPT never places real-money orders.
+- **API** (`routers/alerts.py`): `POST /api/alerts/preview`, `GET/POST /api/alerts`, `PATCH/DELETE /api/alerts/{id}`, `GET /api/alerts/{id}/signals`, `GET /api/alert-events?after_id=`, `POST /api/alert-events/read`. Up to 25 active alerts per user. Tables `strategy_alert`, `alert_event`.
+- **UI**: "Create alert" in Strategy Lab (`alerts/CreateAlertModal.jsx`), bell plus `alerts/AlertsCenter.jsx`, toasts via `hooks/useAlertFeed.js` (polls every 10s, which also keeps the free server awake while open), BUY/SELL arrows on the chart (`signalMarkers`).
+- **Render free plan**: the server sleeps when idle, and so do the alerts. Keep a tab open or ping `/api/health` every 10 minutes with an uptime monitor.
+
 ## 4. Permanently Removed Features (DO NOT RE-ADD)
 - **IPO Section**: Removed entirely from both frontend and backend upon explicit user directive. Do not recreate IPO tables, IPO navigation tabs, or IPO endpoints.
 
@@ -157,10 +166,11 @@ cd frontend
 npm run dev
 ```
 
-### Testing Suite (67 tests):
+### Testing Suite (71 tests):
 ```powershell
 cd backend
 .venv\Scripts\python.exe -m unittest test_account_flow          # own process: uses a throwaway DB
+.venv\Scripts\python.exe -m unittest test_alerts                # own process: synthetic market data
 .venv\Scripts\python.exe -m unittest test_copilot_rag test_strategy_engine test_news_intel test_stock_news_finder
 .venv\Scripts\python.exe -m pytest -q test_layer1.py test_layer2.py
 ```

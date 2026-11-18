@@ -138,6 +138,57 @@ class CashLedger(SQLModel, table=True):
     created_at: datetime = Field(default_factory=get_utc_now, index=True)
 
 
+class StrategyAlert(SQLModel, table=True):
+    """A strategy script watching one symbol/timeframe. Evaluated on every CLOSED bar with the same engine as the
+    backtester; signals become AlertEvents, optional paper orders and an optional webhook call."""
+    __tablename__ = "strategy_alert"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    name: str = Field(default="Strategy alert")
+    symbol: str = Field(index=True)
+    interval: str = Field(default="15m")             # 1m 5m 15m 30m 1h 1d
+    mode: str = Field(default="preset")              # preset | rules | python
+    preset: Optional[str] = Field(default=None)
+    entry_rule: str = Field(default="")
+    exit_rule: str = Field(default="")
+    short_entry_rule: str = Field(default="")
+    short_exit_rule: str = Field(default="")
+    code: str = Field(default="")
+    settings_json: str = Field(default="{}")          # BacktestSettings (direction, stops, targets, ...)
+    action: str = Field(default="notify")             # notify | paper
+    quantity: int = Field(default=1)
+    product_type: str = Field(default="MIS")
+    webhook_url: str = Field(default="")
+    webhook_secret: str = Field(default="")
+    active: bool = Field(default=True, index=True)
+    last_bar_ts: int = Field(default=0)              # newest closed bar already evaluated (unix s)
+    position: int = Field(default=0)                  # strategy state after last bar: 1 long, -1 short, 0 flat
+    last_checked_at: Optional[datetime] = Field(default=None)
+    last_error: str = Field(default="")
+    trigger_count: int = Field(default=0)
+    created_at: datetime = Field(default_factory=get_utc_now)
+
+
+class AlertEvent(SQLModel, table=True):
+    """One fired signal (BUY / SELL / SELL_SHORT / BUY_TO_COVER)."""
+    __tablename__ = "alert_event"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    alert_id: int = Field(foreign_key="strategy_alert.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    symbol: str
+    interval: str
+    action: str
+    price: float
+    reason: str = Field(default="")
+    bar_time: int = Field(default=0)
+    message: str = Field(default="")
+    order_id: Optional[int] = Field(default=None)
+    order_status: str = Field(default="")             # placed / skipped: why / failed: why
+    webhook_status: str = Field(default="")
+    read: bool = Field(default=False, index=True)
+    created_at: datetime = Field(default_factory=get_utc_now, index=True)
+
+
 class StoredCandle(SQLModel, table=True):
     """Intraday candle history kept beyond Yahoo's short window (1m: 7 days, 5m/15m: 60 days).
     Filled every time a chart is loaded, so history keeps growing while the market trades."""
