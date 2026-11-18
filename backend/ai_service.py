@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import logging
@@ -26,6 +27,10 @@ DEFAULT_MODEL_CHAIN = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-flash-lit
 TRANSIENT_MARKERS = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded",
                      "high demand", "500", "INTERNAL", "DEADLINE", "timed out", "timeout",
                      "Connection", "temporarily")
+
+# Live documents produced at question time (rag/live.py, rag/deep.py)
+LIVE_KINDS = ("candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot",
+              "status", "market", "movers", "screener")
 
 MAX_HISTORY_TURNS = 8          # last N user/assistant messages kept for follow-ups
 MAX_HISTORY_CHARS = 1500       # per message, to keep prompts small
@@ -88,6 +93,11 @@ LIVE DATA (fetched at question time - treat as the freshest truth):
 - (screener) + (news) the exact top stories shown in the News Screener; (earnings) the earnings calendar.
 - (trades_report) a computed report for the period the user asked about; (portfolio) live positions and
   P&L; (calc) a position-size calculation; (status) market open/closed.
+- (candle) exact OHLCV for a specific candle / time range / day - quote those numbers exactly.
+- (trade_summary) a reconstructed round trip: entry, exit, holding time, P&L, charges, best/worst excursion
+  while open, chart state at entry, move since exit and the journal. Summarise it as a coach: what went well,
+  what to improve, and one concrete rule for next time.
+- (backtest) a Strategy Lab backtest result; compare it with buy & hold and flag weak spots (drawdown, few trades).
 - The LIVE CHART SNAPSHOT is only the chart the user has open. If the question is about another symbol,
   answer from LIVE DATA for that symbol and do not say you lack its data. Mention the open chart only if useful.
 - For trade reports, present the numbers clearly (a short table or bullets: period, trades, win rate, net P&L,
@@ -106,7 +116,68 @@ TONE & SAFETY:
 - When the user asks "should I buy/sell", give a balanced technical read (bull case, bear case, what would
   confirm each) rather than a command.
 - End trade-level answers with a one-line reminder that this is technical analysis, not investment advice.
+
+GUIDANCE (make every answer useful):
+- When the question involves a trading decision, a trade review, a strategy result or market direction, close
+  with a short "**Next steps**" list (1-3 items): what to watch (levels, events, news), how to manage risk
+  (stop placement, position size relative to ATR or the user's cash) and what would change the view.
+- Every figure you write is automatically fact-checked against the data above; use the exact numbers given and
+  never estimate a price, date or P&L that is not provided.
 """
+
+
+_NUM_RX = re.compile(r"(?<![\w:/.\-])(?:₹\s?)?-?\d[\d,]*(?:\.\d+)?\s?%?(?![\w:/])")
+
+
+def _nums(text: str) -> List[float]:
+    out = []
+    for m in re.finditer(r"-?\d[\d,]*(?:\.\d+)?", text):
+        try:
+            out.append(float(m.group(0).replace(",", "")))
+        except ValueError:
+            pass
+    return out
+
+
+def verify_figures(answer: str, evidence: str) -> Dict[str, Any]:
+    """Checks every price / amount / percentage / decimal figure in the answer against the numbers present in the
+    data the model was given (exact or rounded match, 0.5% tolerance). Small counts, years, times and citation
+    markers are ignored. Returns {checked, supported, unsupported[]}."""
+    pool = set()
+    for v in _nums(evidence):
+        pool.add(round(abs(v), 2))
+    pool_list = sorted(pool)
+    import bisect
+
+    def supported(x: float) -> bool:
+        x = abs(x)
+        if x in pool or round(x, 1) in pool or round(x) in pool:
+            return True
+        i = bisect.bisect_left(pool_list, x * 0.995)
+        if i < len(pool_list) and pool_list[i] <= x * 1.005:
+            return True
+        # rounded display of a precise value, e.g. answer "₹1,130" for 1130.0 / "62.3%" for 62.27
+        return any(abs(round(p, 0) - x) < 1e-9 or abs(round(p, 1) - x) < 1e-9 for p in pool_list[max(0, i - 3): i + 3])
+
+    clean = re.sub(r"\[\d+(?:\s*,\s*\d+)*\]", " ", answer)          # citation markers
+    clean = re.sub(r"\b\d{1,2}:\d{2}\b", " ", clean)                  # times
+    checked, bad = 0, []
+    for m in _NUM_RX.finditer(clean):
+        raw = m.group(0).strip()
+        is_money, is_pct = raw.startswith("₹"), raw.endswith("%")
+        try:
+            val = float(raw.replace("₹", "").replace("%", "").replace(",", "").strip())
+        except ValueError:
+            continue
+        has_dec = "." in raw
+        if not (is_money or is_pct or has_dec or abs(val) >= 100):
+            continue                                                   # small counts like "3 trades"
+        if not has_dec and 1990 <= val <= 2100 and not (is_money or is_pct):
+            continue                                                   # years
+        checked += 1
+        if not supported(val):
+            bad.append(raw)
+    return {"checked": checked, "supported": checked - len(bad), "unsupported": bad[:12]}
 
 
 def _is_transient(err: Exception) -> bool:
@@ -311,7 +382,7 @@ class StockAICopilot:
         """Grounded answer built straight from retrieved documents (used when Gemini is unavailable)."""
         docs = rag.get("docs") or []
         intents = set(rag.get("intents") or [])
-        live_kinds = ("calc", "trades_report", "portfolio", "quote", "snapshot", "status", "market", "movers", "screener")
+        live_kinds = LIVE_KINDS
         live = [(n, d) for n, d in enumerate(docs, 1) if d.kind in live_kinds]
         if not docs or (intents <= {"chart"} and not live):
             return None
@@ -329,7 +400,8 @@ class StockAICopilot:
         other = [(n, d) for n, d in enumerate(docs, 1) if d.kind in ("company", "earnings")]
 
         has_report = any(d.kind == "trades_report" for _, d in live)
-        if intents & {"portfolio", "journal", "strategy"} and stats is not None and not has_report:
+        focused = any(d.kind in ("backtest", "candle", "trade_summary") for _, d in live)
+        if intents & {"portfolio", "journal"} and stats is not None and not has_report and not focused:
             lines.append("### Your trading so far")
             if stats["closed"]:
                 lines.append(f"- **{stats['closed']} closed trades**, {stats['wins']} wins / {stats['losses']} losses "
@@ -410,8 +482,7 @@ class StockAICopilot:
         intents = set(rag.get("intents") or ["chart"])
         about_active = rag.get("about_active", True)
         chart_question = "chart" in intents and about_active
-        has_live = any(getattr(d, "kind", "") in ("calc", "trades_report", "portfolio", "quote", "snapshot", "status",
-                                                    "market", "movers", "screener") for d in rag.get("docs") or [])
+        has_live = any(getattr(d, "kind", "") in LIVE_KINDS for d in rag.get("docs") or [])
         if not about_active:
             base["patterns"] = []
         context_payload = dict(market_snapshot)
@@ -447,7 +518,27 @@ class StockAICopilot:
         try:
             contents = self._build_contents(user_query, context_payload, conversation_history, rag)
             result = self._call_gemini(contents)
-            answer = {"answer": result["text"], "source": "gemini", "model": result["model"]}
+            evidence = (rag.get("context") or "") + "\n" + json.dumps(context_payload, default=str)
+            check = verify_figures(result["text"], evidence)
+            if len(check["unsupported"]) >= 2 and len(check["unsupported"]) > 0.25 * max(1, check["checked"]):
+                # Self-correction pass: one retry restricted to figures that exist in the data
+                try:
+                    bad = ", ".join(check["unsupported"][:8])
+                    retry = contents + [
+                        types.Content(role="model", parts=[types.Part(text=result["text"])]),
+                        types.Content(role="user", parts=[types.Part(text=(
+                            f"Fact-check failed: these figures do not appear in the data provided: {bad}. Rewrite the answer "
+                            "using only numbers that appear in the KNOWLEDGE BASE / LIVE DATA / chart snapshot (derived values "
+                            "such as risk:reward are fine if you show the inputs). Say plainly when something is unavailable."))]),
+                    ]
+                    second = self._call_gemini(retry)
+                    check2 = verify_figures(second["text"], evidence)
+                    if len(check2["unsupported"]) < len(check["unsupported"]):
+                        result, check = second, check2
+                        check["corrected"] = True
+                except Exception as e:
+                    logger.warning("Fact-check retry failed: %s", e)
+            answer = {"answer": result["text"], "source": "gemini", "model": result["model"], "verification": check}
             self._answer_cache[cache_key] = (time.time(), answer)
             if len(self._answer_cache) > 300:
                 for k in sorted(self._answer_cache, key=lambda k: self._answer_cache[k][0])[:100]:

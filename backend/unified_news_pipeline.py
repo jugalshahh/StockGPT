@@ -97,7 +97,7 @@ class UnifiedNewsIntelligencePipeline:
 
         threading.Thread(target=_loop, name="news-refresher", daemon=True).start()
 
-    CLASSIFIER_VERSION = "4"
+    CLASSIFIER_VERSION = "5"  # v5: headline-weighted sentiment + price-move phrases
 
     def _run_one_time_upgrades(self) -> None:
         """Enrich company sectors from NSE, then re-tag stored articles once per classifier version."""
@@ -119,8 +119,9 @@ class UnifiedNewsIntelligencePipeline:
     def _infer_sector(self, text: str) -> str:
         return news_intel.classify_sector(text, [])
 
-    def _infer_sentiment_and_impact(self, text: str, is_official: bool = False) -> Tuple[NewsSentiment, str, str]:
-        label, _ = news_intel.sentiment(text)
+    def _infer_sentiment_and_impact(self, text: str, is_official: bool = False,
+                                    headline: Optional[str] = None) -> Tuple[NewsSentiment, str, str]:
+        label, _ = news_intel.sentiment(text, headline)
         impact, duration = news_intel.impact(text, is_official)
         return NewsSentiment(label), impact, duration
 
@@ -225,7 +226,7 @@ class UnifiedNewsIntelligencePipeline:
         sector = news_intel.classify_sector(text, entities)
         if section == NewsSection.GLOBAL_MACRO and sector == "Broad Market":
             sector = "Geopolitics & Commodities"
-        sentiment, impact, duration = self._infer_sentiment_and_impact(text, is_official)
+        sentiment, impact, duration = self._infer_sentiment_and_impact(text, is_official, headline)
         return section, sector, entities, sentiment, impact, duration
 
     @staticmethod

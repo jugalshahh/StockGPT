@@ -317,7 +317,30 @@ class MarketDataProvider:
                         self._candle_cache.pop(k, None)
         return list(candles)
 
-    def _fetch_historical_candles(
+    # Longest history Yahoo serves per interval (asking for more returns nothing)
+    _YAHOO_MAX_PERIOD = {"1m": "7d", "2m": "60d", "5m": "60d", "15m": "60d", "30m": "60d", "1h": "730d",
+                         "2h": "730d", "4h": "730d"}
+    _PERIOD_DAYS = {"1d": 1, "5d": 5, "7d": 7, "1mo": 31, "60d": 60, "3mo": 92, "6mo": 183, "1y": 365, "2y": 730,
+                    "730d": 730, "5y": 1826, "10y": 3652, "max": 100000}
+
+    def _fetch_historical_candles(self, symbol: str, interval: str = "5m", period: str = "5d") -> List[Dict[str, Any]]:
+        """Fresh Yahoo window merged into the stored candle history (1m/5m/15m), so charts show older data plus
+        every new candle printed since - far beyond Yahoo's 7-day (1m) / 60-day (5m, 15m) limits."""
+        import candle_store
+        clean_sym = self._normalize_symbol(symbol)
+        fresh = self._fetch_yahoo_candles(clean_sym, interval, period)
+        synthetic = getattr(self, "_last_candles_synthetic", False)
+        if interval not in candle_store.STORED_INTERVALS:
+            return fresh
+        if fresh and not synthetic:
+            candle_store.upsert(clean_sym, interval, fresh)
+        stored = candle_store.load(clean_sym, interval)
+        if stored:
+            self._last_candles_synthetic = False
+            return stored
+        return fresh
+
+    def _fetch_yahoo_candles(
         self,
         symbol: str,
         interval: str = "5m",
@@ -343,11 +366,16 @@ class MarketDataProvider:
                 fetch_interval = "1h"
                 aggregate_hours = 4
 
+            # Never ask for more history than Yahoo keeps for this interval (it would return nothing)
+            max_period = self._YAHOO_MAX_PERIOD.get(interval)
+            if max_period and self._PERIOD_DAYS.get(period, 0) > self._PERIOD_DAYS[max_period]:
+                period = max_period
             df = ticker.history(period=period, interval=fetch_interval)
-            
-            if df.empty:
-                # Fallback to 1d if intraday period is unavailable
-                df = ticker.history(period="3mo", interval="1d")
+
+            if df.empty and max_period and period != max_period:
+                # e.g. "1m for today" before 09:15 or on a holiday is empty: widen to the full window.
+                # (The old code fell back to DAILY candles here, so the 1m chart showed daily bars.)
+                df = ticker.history(period=max_period, interval=fetch_interval)
 
             if df.empty:
                 self._last_candles_synthetic = True

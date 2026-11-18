@@ -408,7 +408,7 @@ def ai_copilot_endpoint(req: AICopilotQueryRequest, authorization: Optional[str]
         candles = (req.visible_candles or [])[-300:]
         if not candles or len(candles) < 10:
             try:
-                candles = market_data.get_historical_candles(symbol, interval=req.timeframe, period="5d")
+                candles = market_data.get_historical_candles(symbol, interval=req.timeframe, period="5d")[-300:]
             except Exception:
                 candles = []
         if not candles and not rag.get("docs"):

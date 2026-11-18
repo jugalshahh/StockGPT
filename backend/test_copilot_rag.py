@@ -198,5 +198,45 @@ class SizingTest(unittest.TestCase):
         self.assertIn("₹2,475.00", d.text)       # 1.5R target
 
 
+class VerifierTest(unittest.TestCase):
+    def test_supported_and_unsupported_figures(self):
+        from ai_service import verify_figures
+        ev = "INFY LTP ₹1,130.00, change -15.10 (-1.32%) prev close ₹1,145.10 RSI 39.11"
+        ok = verify_figures("INFY is at **₹1,130.00**, down -1.32% [1]. RSI 39.1. 3 steps at 14:34 in 2026.", ev)
+        self.assertEqual(ok["unsupported"], [])
+        self.assertGreaterEqual(ok["checked"], 3)
+        bad = verify_figures("INFY is at ₹1,180.50, up 2.4%, target ₹1,250.", ev)
+        self.assertEqual(len(bad["unsupported"]), 3)
+
+
+class DeepToolsTest(unittest.TestCase):
+    def test_candle_time_parsing(self):
+        from rag.deep import _parse_tf, _parse_times
+        self.assertEqual(_parse_times("open of the 1 minute candle at 2:34 pm"), [(14, 34)])
+        self.assertEqual(_parse_times("at 2:34"), [(14, 34)])           # market-hours inference
+        self.assertEqual(_parse_times("between 10 am and 11:30 am"), [(10, 0), (11, 30)])
+        self.assertEqual(_parse_times("at 9:15 am"), [(9, 15)])
+        self.assertEqual(_parse_tf("1 minute candle", "5m"), "1m")
+        self.assertEqual(_parse_tf("15 min bar", "5m"), "15m")
+        self.assertEqual(_parse_tf("hourly candle", "5m"), "1h")
+
+    def test_round_trips_fifo_with_partial_exit(self):
+        from datetime import datetime, timezone
+        from rag.deep import round_trips
+
+        class T:
+            def __init__(self, i, side, qty, price, minute):
+                self.id, self.symbol, self.order_type, self.quantity, self.price = i, "TCS", side, qty, price
+                self.timestamp = datetime(2026, 11, 2, 10, minute, tzinfo=timezone.utc)
+                self.total_charges, self.product_type = 0.0, "MIS"
+        trips = round_trips([T(1, "BUY", 10, 100, 0), T(2, "BUY", 10, 110, 1), T(3, "SELL", 15, 120, 2)])
+        closed = [t for t in trips if not t.get("open")]
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(closed[0]["qty"], 15)
+        self.assertAlmostEqual(closed[0]["gross"], 10 * 20 + 5 * 10)        # FIFO: 10@100 then 5@110
+        still_open = [t for t in trips if t.get("open")]
+        self.assertEqual(still_open[0]["qty"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

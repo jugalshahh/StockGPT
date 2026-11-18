@@ -3,6 +3,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, Relationship, SQLModel, create_engine, Session
 
 def get_utc_now() -> datetime:
@@ -124,6 +125,33 @@ class AppSetting(SQLModel, table=True):
     """Small key/value store (e.g. the auto-generated token signing secret)."""
     key: str = Field(primary_key=True)
     value: str
+
+
+class CashLedger(SQLModel, table=True):
+    """Every change to a user's virtual cash outside of trading (deposits, resets) - full audit trail."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    kind: str = Field(default="DEPOSIT")       # DEPOSIT | RESET
+    amount: float = Field(default=0.0)
+    balance_after: float = Field(default=0.0)
+    note: str = Field(default="")
+    created_at: datetime = Field(default_factory=get_utc_now, index=True)
+
+
+class StoredCandle(SQLModel, table=True):
+    """Intraday candle history kept beyond Yahoo's short window (1m: 7 days, 5m/15m: 60 days).
+    Filled every time a chart is loaded, so history keeps growing while the market trades."""
+    __tablename__ = "stored_candle"
+    __table_args__ = (UniqueConstraint("symbol", "interval", "ts", name="uq_candle_sym_int_ts"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    symbol: str = Field(index=True)
+    interval: str = Field(index=True)
+    ts: int = Field(index=True)                # candle open time, unix seconds (UTC)
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int = Field(default=0)
 
 class SavedStrategy(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)

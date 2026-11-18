@@ -114,6 +114,23 @@ class AccountFlowTest(unittest.TestCase):
         self.assertEqual(r.json()["item"]["symbol"], "NIFTY50")
         self.assertTrue(self.client.get("/api/market/search?q=nifty").json()[0]["symbol"] == "NIFTY50")
 
+    def test_add_paper_cash_keeps_trades(self):
+        token = self.client.post("/api/auth/signup", json={"username": "topup_user", "password": "secret123"}).json()["user"]["token"]
+        h = self._auth(token)
+        self.client.post("/api/orders", headers=h, json={"symbol": "RELIANCE", "quantity": 2, "order_type": "BUY"})
+        before = self.client.get("/api/portfolio", headers=h).json()
+        r = self.client.post("/api/portfolio/add-funds", headers=h, json={"amount": 250000})
+        self.assertEqual(r.status_code, 200, r.text)
+        after = self.client.get("/api/portfolio", headers=h).json()
+        self.assertAlmostEqual(after["cash_balance"], before["cash_balance"] + 250000, places=2)
+        self.assertAlmostEqual(after["capital"], before["capital"] + 250000, places=2)
+        self.assertEqual(len(after["positions"]), len(before["positions"]))   # positions untouched
+        self.assertEqual(len(self.client.get("/api/trades", headers=h).json()), 1)
+        self.assertEqual(self.client.post("/api/portfolio/add-funds", headers=h, json={"amount": 10}).status_code, 400)
+        self.assertEqual(self.client.post("/api/portfolio/add-funds", headers=h, json={"amount": 5e7}).status_code, 400)
+        ledger = self.client.get("/api/portfolio/ledger", headers=h).json()
+        self.assertEqual(ledger["total_deposits"], 250000)
+
     def test_guest_converts_and_keeps_trades(self):
         g = self.client.post("/api/auth/guest", json={}).json()["user"]
         h = self._auth(g["token"])

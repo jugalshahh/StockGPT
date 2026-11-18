@@ -20,6 +20,48 @@ import {
 } from 'lucide-react';
 import { API_BASE_URL } from '../config';
 
+/**
+ * Colour theme by sentiment strength.
+ * Very bullish / very bearish = bullish/bearish story with HIGH/CRITICAL impact or P0/P1 priority -> full green/red card.
+ * Plain bullish / bearish -> neutral card with a coloured left edge. Neutral / mixed -> unchanged.
+ */
+export function newsTone(item) {
+  const strong = ['CRITICAL', 'HIGH'].includes(item?.impact) || ['P0', 'P1'].includes(item?.priority);
+  const s = item?.sentiment;
+  if (s === 'BULLISH' && strong) {
+    return {
+      card: 'bg-gradient-to-br from-emerald-950/90 via-emerald-950/50 to-dark-800/90 border-emerald-500/70 hover:border-emerald-300 shadow-lg shadow-emerald-950/50 ring-1 ring-emerald-500/20',
+      title: 'text-emerald-50 group-hover:text-emerald-200',
+      badge: 'bg-emerald-500 text-emerald-950',
+      label: 'VERY BULLISH',
+    };
+  }
+  if (s === 'BEARISH' && strong) {
+    return {
+      card: 'bg-gradient-to-br from-rose-950/90 via-rose-950/50 to-dark-800/90 border-rose-500/70 hover:border-rose-300 shadow-lg shadow-rose-950/50 ring-1 ring-rose-500/20',
+      title: 'text-rose-50 group-hover:text-rose-200',
+      badge: 'bg-rose-500 text-rose-950',
+      label: 'VERY BEARISH',
+    };
+  }
+  if (s === 'BULLISH') {
+    return { card: 'bg-dark-800/90 border-slate-700/70 border-l-4 border-l-emerald-500/80 hover:border-emerald-500/50', title: 'text-white group-hover:text-emerald-300', badge: null, label: null };
+  }
+  if (s === 'BEARISH') {
+    return { card: 'bg-dark-800/90 border-slate-700/70 border-l-4 border-l-rose-500/80 hover:border-rose-500/50', title: 'text-white group-hover:text-rose-300', badge: null, label: null };
+  }
+  return { card: 'bg-dark-800/90 border-slate-700/70 hover:border-cyan-500/50', title: 'text-white group-hover:text-cyan-300', badge: null, label: null };
+}
+
+function ToneBadge({ tone }) {
+  if (!tone.label) return null;
+  return (
+    <span className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-wider ${tone.badge} animate-pulse`}>
+      {tone.label === 'VERY BULLISH' ? '▲▲' : '▼▼'} {tone.label}
+    </span>
+  );
+}
+
 export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, onOpenArticleDetail }) {
   const [sectorOptions, setSectorOptions] = useState([
     'ALL', 'Banking & Financials', 'Information Technology', 'Automobile', 'Energy, Oil & Gas',
@@ -461,11 +503,11 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
 
               {/* News Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {filteredIndiaNews.map((item) => (
+                {filteredIndiaNews.map((item) => { const tone = newsTone(item); return (
                   <div
                     key={item.id}
                     onClick={() => onOpenArticleDetail && onOpenArticleDetail(item)}
-                    className="bg-dark-800/90 hover:bg-slate-800/80 border border-slate-700/70 hover:border-cyan-500/50 rounded-xl p-4 cursor-pointer transition-all flex flex-col justify-between group shadow-md"
+                    className={`${tone.card} hover:brightness-110 border rounded-xl p-4 cursor-pointer transition-all flex flex-col justify-between group shadow-md`}
                   >
                     <div>
                       {/* Top Badges */}
@@ -483,6 +525,7 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                           <span className="text-[10px] font-mono text-cyan-400 bg-cyan-950/60 border border-cyan-800/60 px-2 py-0.5 rounded">
                             {item.sector}
                           </span>
+                          <ToneBadge tone={tone} />
                         </div>
 
                         <div className="flex items-center gap-1 text-[10px] font-mono">
@@ -501,7 +544,7 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                       </div>
 
                       {/* Title */}
-                      <h3 className="text-sm font-bold text-white group-hover:text-cyan-300 transition-colors leading-snug">
+                      <h3 className={`text-sm font-bold ${tone.title} transition-colors leading-snug`}>
                         {item.title}
                       </h3>
 
@@ -540,7 +583,7 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                       </div>
                     </div>
                   </div>
-                ))}
+                ); })}
               </div>
             </div>
           )}
@@ -556,11 +599,11 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {filteredGlobalNews.map((item) => (
+                {filteredGlobalNews.map((item) => { const tone = newsTone(item); return (
                   <div
                     key={item.id}
                     onClick={() => onOpenArticleDetail && onOpenArticleDetail(item)}
-                    className="bg-dark-800/90 hover:bg-slate-800/80 border border-slate-700/70 hover:border-indigo-500/50 rounded-xl p-4 cursor-pointer transition-all flex flex-col justify-between group shadow-md"
+                    className={`${tone.card} hover:brightness-110 border rounded-xl p-4 cursor-pointer transition-all flex flex-col justify-between group shadow-md`}
                   >
                     <div>
                       <div className="flex items-center justify-between mb-2">
@@ -577,11 +620,12 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                           <span className="text-[10px] font-mono text-indigo-300 bg-indigo-950/60 border border-indigo-800/60 px-2 py-0.5 rounded">
                             {item.affected_assets || 'Global Assets'}
                           </span>
+                          <ToneBadge tone={tone} />
                         </div>
                         <span className="text-[10px] font-mono text-slate-400">{item.published_at}</span>
                       </div>
 
-                      <h3 className="text-sm font-bold text-white group-hover:text-indigo-300 transition-colors leading-snug">
+                      <h3 className={`text-sm font-bold ${tone.title} transition-colors leading-snug`}>
                         {item.title}
                       </h3>
 
@@ -598,7 +642,7 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                       </div>
                     </div>
                   </div>
-                ))}
+                ); })}
               </div>
             </div>
           )}
@@ -646,11 +690,11 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
 
               {/* Live Timeline List */}
               <div className="space-y-2">
-                {filteredLiveFeed.map((item) => (
+                {filteredLiveFeed.map((item) => { const tone = newsTone(item); return (
                   <div
                     key={item.id}
                     onClick={() => onOpenArticleDetail && onOpenArticleDetail(item)}
-                    className="p-3 rounded-xl bg-dark-800/80 hover:bg-slate-800/80 border border-slate-700/60 hover:border-cyan-500/50 cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className={`p-3 rounded-xl ${tone.card} hover:brightness-110 border cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group`}
                   >
                     <div className="space-y-1 flex-1">
                       <div className="flex items-center gap-2 text-[10px] font-mono">
@@ -669,9 +713,10 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                         }`}>
                           {item.priority}
                         </span>
+                        <ToneBadge tone={tone} />
                       </div>
 
-                      <h4 className="text-xs font-semibold text-white hover:text-cyan-300 leading-snug">
+                      <h4 className={`text-xs font-semibold ${tone.title} leading-snug`}>
                         {item.title}
                       </h4>
 
@@ -693,7 +738,7 @@ export default function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, o
                       </a>
                     </div>
                   </div>
-                ))}
+                ); })}
               </div>
             </div>
           )}

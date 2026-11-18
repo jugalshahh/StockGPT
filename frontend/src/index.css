@@ -16,6 +16,21 @@
   color-scheme: dark;
 }
 
+/* Native dropdown lists ignore the page theme in some browsers and render white-on-white:
+   give every <option> an explicit dark background and light text */
+select {
+  color-scheme: dark;
+}
+select option,
+select optgroup {
+  background-color: #121721;
+  color: #e1e7ec;
+}
+select option:checked {
+  background-color: #2962ff;
+  color: #ffffff;
+}
+
 body {
   margin: 0;
   padding: 0;

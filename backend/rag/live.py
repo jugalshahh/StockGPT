@@ -61,6 +61,11 @@ RX = {
                          r"when does (?:the )?market (?:open|close)|trading hours)\b", re.I),
     "sizing": re.compile(r"\b(position siz\w*|how many (?:shares|qty|quantity|stocks)|what quantity|quantity should i|"
                          r"risk (?:of )?(?:₹|rs\.?|inr)?\s?\d|lot size|risk per trade)\b", re.I),
+    "summary": re.compile(r"\b(summari[sz]e|summary|review|analy[sz]e|break ?down|explain|walk me through|how did)\b.{0,40}"
+                          r"\b(last|latest|recent|previous|that|my)\b.{0,25}\btrades?\b|\blast trade\b|\btrade\s?#\s?\d+|"
+                          r"\blast\s+\d{1,2}\s+trades\b", re.I),
+    "backtest": re.compile(r"\b(back-?test\w*|test (?:a |the |an )?(?:strategy|ema|rsi|macd|supertrend|breakout|bollinger|"
+                           r"golden cross|crossover)|how would .{1,40} strategy (?:have )?(?:done|performed))\b", re.I),
     "compare": re.compile(r"\b(compare|comparison|vs\.?|versus|better (?:buy|stock|pick|investment)|which (?:one )?is better)\b", re.I),
 }
 
@@ -202,7 +207,7 @@ def _compact_snapshot(sym: str, timeframe: str) -> Optional[str]:
     from ai_context import build_quantitative_market_snapshot
     from market_data import market_data
     period = {"1m": "1d", "5m": "5d", "15m": "5d", "30m": "1mo", "1h": "1mo", "2h": "3mo", "4h": "3mo"}.get(timeframe, "6mo")
-    candles = market_data.get_historical_candles(sym, interval=timeframe, period=period)
+    candles = market_data.get_historical_candles(sym, interval=timeframe, period=period)[-400:]
     if not candles or len(candles) < 20:
         return None
     macro = market_data.get_historical_candles(sym, interval="1d", period="6mo") if timeframe != "1d" else None
@@ -590,15 +595,29 @@ def plan_and_fetch(query: str, rag: Dict[str, Any], session: Optional[Session], 
     refers_here = re.search(r"\b(this|the chart|here|current chart|open chart)\b", query, re.I)
     about_active = not others or bool(refers_here) or active_symbol in explicit
     hit = {k for k, rx in RX.items() if rx.search(query)}
-    personal = bool(intents & {"portfolio", "journal"}) or bool(re.search(r"\bmy\b", query, re.I) and hit & {"trades", "portfolio"})
+    personal = bool(intents & {"portfolio", "journal"}) or bool(re.search(r"\bmy\b", query, re.I) and hit & {"trades", "portfolio"}) \
+        or "summary" in hit
     tools: List[Tuple[str, Any]] = []
+    from rag.deep import CANDLE_RX, TIME_RX, tool_backtest, tool_candle_lookup, tool_trade_summary
+    ohlc_word = re.search(r"\b(open(?:ing|ed)?|high(?:est)?|low(?:est)?|clos(?:e|ed|ing)|volume|price)\b", query, re.I)
+    past_day = re.search(r"\b(yesterday|on \d{1,2}(?:st|nd|rd|th)? [a-z]{3}|on [a-z]{3,9} \d{1,2}|on \d{1,2}[/-]\d{1,2}|"
+                         r"on \d{4}-\d{2}-\d{2}|last (?:mon|tues|wednes|thurs|fri)day)\b", query, re.I)
+    candle_q = bool(CANDLE_RX.search(query)) or (bool(ohlc_word) and (bool(TIME_RX.search(query)) or bool(past_day)))
+    if candle_q:
+        csym = (others or [active_symbol])[0]
+        tools.append(("candle", lambda: tool_candle_lookup(query, csym, timeframe)))
+    if "backtest" in hit:
+        bsym = (others or [active_symbol])[0]
+        tools.append(("backtest", lambda: tool_backtest(query, bsym)))
 
     # Any stock/index named in the question: live quote, plus a technical read when it isn't the open chart
     quote_syms = list(dict.fromkeys(others + ([active_symbol] if ("price" in hit and about_active) else [])))[:6]
+    if candle_q and not ("compare" in hit):
+        quote_syms = []  # an exact-candle question doesn't need today's quote noise
     if quote_syms and ("price" in hit or "compare" in hit or "chart" in intents or not (intents - {"chart"}) or others):
         tools.append(("quotes", lambda: tool_quotes(quote_syms)))
     chart_like = "chart" in intents or "compare" in hit
-    snap_syms = others[:3] if chart_like else []
+    snap_syms = others[:3] if chart_like and not candle_q and "backtest" not in hit else []
     if snap_syms:
         tools.append(("snapshot", lambda: tool_snapshots(snap_syms, timeframe)))
     if "status" in hit:
@@ -624,8 +643,10 @@ def plan_and_fetch(query: str, rag: Dict[str, Any], session: Optional[Session], 
 
     # Per-user tools run on the request's DB session (sequentially, after the parallel ones)
     user_tools = []
+    if user is not None and session is not None and "summary" in hit:
+        user_tools.append(("trade_summary", lambda: tool_trade_summary(session, user, query)))
     if user is not None and session is not None and personal:
-        if hit & {"trades"} or intents & {"journal"} or parse_period(query):
+        if (hit & {"trades"} or intents & {"journal"} or parse_period(query)) and not ("summary" in hit and not parse_period(query)):
             user_tools.append(("trades", lambda: tool_trades(session, user, query)))
         if "portfolio" in hit or re.search(r"\bhow am i doing\b", query, re.I):
             user_tools.append(("portfolio", lambda: tool_portfolio(session, user)))
@@ -648,7 +669,7 @@ def plan_and_fetch(query: str, rag: Dict[str, Any], session: Optional[Session], 
         except Exception as e:
             logger.warning("live tool %s failed: %s", name, e)
 
-    order = ["calc", "trades_report", "portfolio", "quote", "snapshot", "status", "market", "movers", "earnings", "screener", "news"]
+    order = ["candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot", "status", "market", "movers", "earnings", "screener", "news"]
     docs.sort(key=lambda d: order.index(d.kind) if d.kind in order else len(order))
     needs_login = personal and user is None
     return docs, {"tools": used, "about_active": about_active, "other_symbols": others,

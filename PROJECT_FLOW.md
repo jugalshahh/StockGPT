@@ -121,6 +121,14 @@ Accessible via top navigation **"News & Screener"**:
 - `POST /api/ai/copilot` accepts an optional Bearer token (logged-out still works). Answer cache is keyed per user. `GET /api/ai/rag-status` shows index sizes.
 - **Live tools (`rag/live.py`)**, planned per question and run in parallel: live quotes and a technical read for **any** named stock/index (whatever chart is open), market overview (headline indices, VIX mood, sector-index ranking), watchlist / large-cap movers, News Screener top stories (sector + sentiment filters, global macro, live feed), earnings calendar for any period, a detailed **trade report for any period** (`rag/periods.py`: "last week", "in October", "since 1 Nov", "between X and Y"…), live portfolio with mark-to-market, market status, and a position-size calculator. Follow-ups ("what about its RSI?") keep the symbol from the previous turn. Live docs are prepended as numbered sources; when the question isn't about the open chart, the prompt says so.
 
+### I. Charts, paper cash, deep Copilot tools (2026-11-18)
+- **Candle history** (`candle_store.py`, table `stored_candle`): every chart load merges Yahoo's window into the DB for 1m/5m/15m, so history grows past Yahoo's 7-day (1m) / 60-day limits. Retention 1m 180 days, 5m/15m 3 years. Intraday requests never fall back to daily candles any more (that bug made the 1m chart show daily bars). Frontend periods: 1m 7d, 5m/15m 60d, 1h/2h/4h 730d, 1D 5y.
+- **Paper cash top-ups**: `POST /api/portfolio/add-funds` (₹1,000 to ₹1 crore per top-up), `GET /api/portfolio/ledger`; table `CashLedger` logs deposits and resets. Deposits raise both cash and `starting_balance` (capital), so they're never counted as profit. UI: green + next to CASH.
+- **Copilot deep tools** (`rag/deep.py`): exact candle lookup at a time / range / day, AI trade summariser (FIFO round trips, MFE/MAE, chart state at entry, move since exit, journal), backtests of presets from chat.
+- **Fact-checking**: `ai_service.verify_figures` checks every price, percentage and amount in Gemini's answer against the data it was given. If more than 25% fail it retries once, restricted to real figures. The UI shows a "✓ N figures verified" badge. Answers end with "Next steps" guidance.
+- **News**: very bullish/bearish (sentiment + HIGH/CRITICAL impact or P0/P1) cards are green/red. Sentiment v5 weights headlines double and scores price-move phrases ("2-year low", "jumps 9%").
+- Dropdown options forced dark (`index.css`); full NSE company list seeded on startup.
+
 ## 4. Permanently Removed Features (DO NOT RE-ADD)
 - **IPO Section**: Removed entirely from both frontend and backend upon explicit user directive. Do not recreate IPO tables, IPO navigation tabs, or IPO endpoints.
 
@@ -149,7 +157,7 @@ cd frontend
 npm run dev
 ```
 
-### Testing Suite (63 tests):
+### Testing Suite (67 tests):
 ```powershell
 cd backend
 .venv\Scripts\python.exe -m unittest test_account_flow          # own process: uses a throwaway DB

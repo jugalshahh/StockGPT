@@ -217,6 +217,7 @@ export function buildQuickPrompts(symbol, timeframe) {
     { label: 'Market today', query: "How's the market today? Indices, VIX, sector leaders and laggards, and the key news." },
     { label: 'Top news', query: 'What are the top news stories from the News Screener right now?' },
     { label: 'My trades this week', query: 'Give me a detailed summary of my trades this week with coaching tips.' },
+    { label: 'Review last trade', query: 'Summarise my last trade: entry, exit, P&L, what went well and what to improve.' },
     { label: 'Why is it moving?', query: `Why is ${symbol} moving today? Use the latest news.` },
     { label: 'Earnings this week', query: 'Which companies have results this week?' },
     { label: 'Watchlist movers', query: 'Top gainers and losers in my watchlist today?' },

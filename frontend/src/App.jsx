@@ -13,8 +13,10 @@ import {
   User as UserIcon,
   LogOut,
   Sparkles,
-  Bot
+  Bot,
+  Plus
 } from 'lucide-react';
+import AddFundsModal from './components/AddFundsModal';
 import InteractiveChartStation from './components/InteractiveChartStation';
 import Watchlist from './components/Watchlist';
 import OrderModal from './components/OrderModal';
@@ -179,6 +181,7 @@ export default function App() {
   }, []);
 
   // Modal State
+  const [isAddFundsOpen, setIsAddFundsOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalAction, setModalAction] = useState('BUY');
   const [modalProductType, setModalProductType] = useState('CNC');
@@ -275,14 +278,16 @@ export default function App() {
 
   const fetchCandles = async (sym, tf) => {
     try {
+      // Full history per timeframe. 1m/5m/15m also include the server's stored candles, so older sessions
+      // stay visible beyond Yahoo's 7-day (1m) / 60-day (5m, 15m) window and grow every trading day.
       const periodMap = {
-        '1m': '1d',
-        '5m': '5d',
-        '15m': '5d',
-        '1h': '1mo',
-        '2h': '3mo',
-        '4h': '3mo',
-        '1d': '1y',
+        '1m': '7d',
+        '5m': '60d',
+        '15m': '60d',
+        '1h': '730d',
+        '2h': '730d',
+        '4h': '730d',
+        '1d': '5y',
       };
       const period = periodMap[tf] || '5d';
       const res = await fetch(`${API_BASE_URL}/api/market/candles/${sym}?interval=${tf}&period=${period}`);
@@ -506,6 +511,7 @@ export default function App() {
 
   const isProfit = livePortfolio.total_pnl >= 0;
 
+
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-dark-900 select-none">
       {/* Top Navigation Bar */}
@@ -556,12 +562,22 @@ export default function App() {
         <div className="flex items-center gap-3">
           {/* Subtle Institutional Portfolio Metrics Strip */}
           <div className="hidden sm:flex items-center bg-dark-900/90 border border-slate-800/80 rounded-lg px-3 py-1 gap-3.5 shadow-sm">
-            {/* Cash Balance */}
-            <div className="text-right">
-              <div className="text-[9px] text-slate-400 uppercase tracking-wider font-medium">Cash</div>
-              <div className="font-mono text-xs font-semibold text-slate-200">
-                ₹{livePortfolio.cash_balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            {/* Cash Balance + top-up */}
+            <div className="flex items-center gap-1.5">
+              <div className="text-right">
+                <div className="text-[9px] text-slate-400 uppercase tracking-wider font-medium">Cash</div>
+                <div className="font-mono text-xs font-semibold text-slate-200">
+                  ₹{livePortfolio.cash_balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </div>
               </div>
+              <button
+                onClick={() => setIsAddFundsOpen(true)}
+                title="Add paper cash (keeps all trades)"
+                aria-label="Add paper cash"
+                className="w-5 h-5 rounded-md bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 flex items-center justify-center transition-colors"
+              >
+                <Plus size={12} />
+              </button>
             </div>
 
             {/* Invested */}
@@ -922,6 +938,14 @@ export default function App() {
         initialQuantity={modalQuantity}
         userPositions={portfolio.positions || []}
         onOrderPlaced={handleOrderPlaced}
+      />
+
+      {/* Add paper cash (keeps every trade, position and journal entry) */}
+      <AddFundsModal
+        isOpen={isAddFundsOpen && !!currentUser}
+        onClose={() => setIsAddFundsOpen(false)}
+        cashBalance={portfolio.cash_balance}
+        onAdded={() => fetchPortfolio()}
       />
 
       {/* Auth Modal (Login / Sign Up / Continue as Guest) */}

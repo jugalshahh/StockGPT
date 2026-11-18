@@ -31,6 +31,21 @@ HELP_DOCS: List[Dict[str, str]] = [
      "text": "The Reset button (circular-arrow icon in the top bar, next to your cash balance) restores your virtual cash to ₹10,00,000, cancels pending orders and "
              "closes positions. Your trades and journal entries are never deleted: the Trade Book has a Lifetime / "
              "Since reset toggle so you can review every trade you ever took."},
+    {"title": "Adding paper cash (top up virtual money)",
+     "text": "Click the small green + next to CASH in the top bar to add paper cash: pick 1L, 5L, 10L, 25L or 50L or type "
+             "any amount from ₹1,000 to ₹1 crore per top-up. Your trades, open positions, orders and journal are never "
+             "touched. The top-up is added to your account capital as well, so it is never counted as profit; every "
+             "deposit is logged and shown in the same window."},
+    {"title": "Chart history and timeframes",
+     "text": "Charts load the longest history available per timeframe: 1m shows 7 days from Yahoo plus every 1-minute "
+             "candle StockGPT has stored since the chart was first opened (kept 180 days), 5m and 15m show 60 days plus "
+             "stored history (kept 3 years), 1h about 2-3 years and 1D 5 years. History keeps growing each trading day."},
+    {"title": "What the Copilot can look up",
+     "text": "The Copilot can fetch: live price and technicals for any stock or index (whatever chart is open), the exact "
+             "OHLC of a candle at a time (e.g. 'JPL 1 minute candle at 2:34 pm'), a time range or a day, top News "
+             "Screener stories, the earnings calendar, market and sector moves, watchlist movers, your portfolio, a "
+             "trade report for any period, a review of your last trade(s), backtests of preset strategies and a "
+             "position-size calculator. Figures in AI answers are automatically fact-checked against this data."},
     {"title": "Trading journal",
      "text": "Every trade in the Trade Book has an Add/Edit journal button. Record the setup (e.g. Breakout, Pullback), "
              "your thesis (why you took it), emotion (Calm, Confident, FOMO, Fear, Greed, Revenge), a 1-5 execution "

@@ -20,7 +20,7 @@ from engine import OrderExecutionError, PaperTradingEngine
 from indices import INDICES, NOT_TRADABLE_MSG, is_index, resolve_index
 from market_data import market_data
 from models import (
-    Order, OrderCategory, OrderProduct, OrderStatus, OrderType, Position, SavedStrategy, Trade,
+    CashLedger, Order, OrderCategory, OrderProduct, OrderStatus, OrderType, Position, SavedStrategy, Trade,
     TradeJournal, User, WatchlistItem, engine, get_utc_now,
 )
 
@@ -126,7 +126,7 @@ def _purge_user(session: Session, user: User):
     for o in sorted(orders, key=lambda o: o.parent_order_id is None):
         session.delete(o)
         session.flush()
-    for model in (Position, WatchlistItem, SavedStrategy):
+    for model in (Position, WatchlistItem, SavedStrategy, CashLedger):
         for row in session.exec(select(model).where(model.user_id == user.id)).all():
             session.delete(row)
     session.flush()
@@ -295,6 +295,7 @@ def get_portfolio(user: User = Depends(get_current_user), session: Session = Dep
             pass
     summary = trading_engine.get_portfolio_summary(user_id=user.id, live_prices=live_prices, session=session)
     summary["account_cycle"] = user.account_cycle or 1
+    summary["capital"] = user.starting_balance  # starting cash + every paper-cash top-up
     return summary
 
 
@@ -375,7 +376,52 @@ def get_trades(scope: str = Query("all", description="all = lifetime history, cu
 @router.post("/api/portfolio/reset")
 def reset_portfolio(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
     trading_engine.reset_account(user_id=user.id, initial_balance=user.starting_balance or 1000000.0, session=session)
+    session.refresh(user)
+    session.add(CashLedger(user_id=user.id, kind="RESET", amount=0.0, balance_after=user.balance,
+                           note="Account reset: positions closed, cash restored to capital"))
+    session.commit()
     return {"status": "SUCCESS", "message": "Account reset. Your past trades and journal entries are kept in history."}
+
+
+MAX_DEPOSIT = 10_000_000.0        # ₹1 crore per top-up
+MAX_TOTAL_CASH = 1_000_000_000.0  # ₹100 crore cash ceiling
+
+
+class AddFundsRequest(BaseModel):
+    amount: float
+    note: Optional[str] = None
+
+
+@router.post("/api/portfolio/add-funds")
+def add_funds(req: AddFundsRequest, user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    """Tops up virtual cash. Trades, positions, orders and journal are untouched; the deposit is added to the
+    account's capital too, so P&L and returns stay honest (a deposit is never counted as profit)."""
+    amount = round(float(req.amount or 0), 2)
+    if amount < 1000:
+        raise HTTPException(status_code=400, detail="Minimum top-up is ₹1,000.")
+    if amount > MAX_DEPOSIT:
+        raise HTTPException(status_code=400, detail="Maximum top-up is ₹1,00,00,000 (1 crore) at a time.")
+    if (user.balance or 0) + amount > MAX_TOTAL_CASH:
+        raise HTTPException(status_code=400, detail="Cash balance can't exceed ₹100 crore.")
+    user.balance = round((user.balance or 0) + amount, 2)
+    user.starting_balance = round((user.starting_balance or 0) + amount, 2)
+    session.add(user)
+    session.add(CashLedger(user_id=user.id, kind="DEPOSIT", amount=amount, balance_after=user.balance,
+                           note=(req.note or "Paper cash top-up")[:200]))
+    session.commit()
+    session.refresh(user)
+    return {"status": "SUCCESS", "message": f"Added ₹{amount:,.0f} paper cash.",
+            "cash_balance": user.balance, "capital": user.starting_balance}
+
+
+@router.get("/api/portfolio/ledger")
+def cash_ledger(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    rows = session.exec(select(CashLedger).where(CashLedger.user_id == user.id)
+                        .order_by(CashLedger.created_at.desc()).limit(200)).all()
+    deposits = sum(r.amount for r in rows if r.kind == "DEPOSIT")
+    return {"capital": user.starting_balance, "total_deposits": round(deposits, 2),
+            "entries": [{"kind": r.kind, "amount": r.amount, "balance_after": r.balance_after, "note": r.note,
+                         "created_at": r.created_at.isoformat()} for r in rows]}
 
 
 # ============================================================ trading journal

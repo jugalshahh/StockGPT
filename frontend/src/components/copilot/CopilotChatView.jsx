@@ -33,6 +33,21 @@ function SourceBadge({ data }) {
   return <span className="text-[9px] font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/25 px-1.5 rounded" title="AI model was unavailable — this answer was built directly from chart indicators and the local knowledge base">⚡ Instant answer</span>;
 }
 
+function VerifyBadge({ v }) {
+  if (!v || !v.checked) return null;
+  const ok = !v.unsupported?.length;
+  return (
+    <span
+      className={`text-[9px] font-mono px-1.5 rounded border ${ok ? 'text-emerald-300/90 bg-emerald-500/10 border-emerald-500/25' : 'text-amber-300/90 bg-amber-500/10 border-amber-500/25'}`}
+      title={ok
+        ? `Every figure in this answer (${v.checked}) matches the live data and sources${v.corrected ? ' (auto-corrected once)' : ''}.`
+        : `Could not confirm: ${v.unsupported.join(', ')} - double-check these against the chart.`}
+    >
+      {ok ? `✓ ${v.checked} figure${v.checked === 1 ? '' : 's'} verified` : `⚠ ${v.supported}/${v.checked} figures verified`}
+    </span>
+  );
+}
+
 function PatternButtons({ patterns, onHighlightPattern }) {
   if (!patterns?.length) return null;
   return (
@@ -68,11 +83,13 @@ const KIND_LABEL = {
   trade: 'Your trade', position: 'Position', order: 'Order', watchlist: 'Watchlist',
   strategy: 'Strategy', stats: 'Your stats',
   quote: 'Live price', snapshot: 'Technicals', market: 'Market', movers: 'Movers', status: 'Market status',
-  screener: 'Screener', trades_report: 'Trade report', portfolio: 'Portfolio', calc: 'Calculator'
+  screener: 'Screener', trades_report: 'Trade report', portfolio: 'Portfolio', calc: 'Calculator',
+  candle: 'Candle data', trade_summary: 'Trade review', backtest: 'Backtest'
 };
 const LIVE_STYLE = 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10';
 const KIND_STYLE = {
-  quote: LIVE_STYLE, snapshot: LIVE_STYLE, market: LIVE_STYLE, movers: LIVE_STYLE, status: LIVE_STYLE,
+  quote: LIVE_STYLE, snapshot: LIVE_STYLE, market: LIVE_STYLE, movers: LIVE_STYLE, status: LIVE_STYLE, candle: LIVE_STYLE,
+  backtest: 'text-violet-300 border-violet-500/30 bg-violet-500/10',
   screener: 'text-sky-300 border-sky-500/30 bg-sky-500/10',
   calc: 'text-violet-300 border-violet-500/30 bg-violet-500/10',
   news: 'text-sky-300 border-sky-500/30 bg-sky-500/10',
@@ -222,6 +239,7 @@ export default function CopilotChatView({ chat, symbol, timeframe, onHighlightPa
 
                 <div className={`flex items-center gap-1.5 mt-1 text-[9px] font-mono ${isUser ? 'justify-end text-blue-200' : 'text-slate-500'}`}>
                   {!isUser && <SourceBadge data={msg.data} />}
+                  {!isUser && <VerifyBadge v={msg.data?.verification} />}
                   <span>{msg.timestamp}</span>
                   {!isUser && !msg.isError && msg.id !== 'welcome' && (
                     <span className="ml-auto"><CopyButton text={msg.text} /></span>

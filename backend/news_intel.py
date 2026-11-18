@@ -158,10 +158,24 @@ _HIGH_RX = _rx([r"mega deal", r"(?:billion|bn|crore|cr) (?:deal|order|contract)"
                 r"upgrade", r"downgrade", r"SEBI", r"RBI", r"USFDA", r"approval", r"tariffs?", r"GDP", r"inflation", r"IPO"])
 
 
-def sentiment(text: str) -> Tuple[str, int]:
-    """Returns (BULLISH|BEARISH|MIXED|NEUTRAL, net_score)."""
+# Price-action phrases describe what the stock actually did - they outweigh background details
+_MOVE_BULL_RX = re.compile(r"(?<![A-Za-z])(?:\d+[- ]?(?:year|month|week)|52[- ]week|multi[- ]year|record|all[- ]time|lifetime) high|"
+                           r"(?:jumps?|surges?|soars?|rall(?:y|ies)|zooms?|spurts?|skyrockets?|climbs?|gains?)\s+(?:up to |over |nearly |as much as )?\d+(?:\.\d+)?\s?%", re.I)
+_MOVE_BEAR_RX = re.compile(r"(?<![A-Za-z])(?:\d+[- ]?(?:year|month|week)|52[- ]week|multi[- ]year|record|all[- ]time|lifetime) low|"
+                           r"(?:slides?|slumps?|plunges?|tanks?|crash(?:es)?|tumbles?|sinks?|falls?|drops?|dips?|declines?|"
+                           r"skids?|nosedives?)\s+(?:up to |over |nearly |as much as )?\d+(?:\.\d+)?\s?%|beaten[- ]down", re.I)
+
+
+def sentiment(text: str, headline: Optional[str] = None) -> Tuple[str, int]:
+    """Returns (BULLISH|BEARISH|MIXED|NEUTRAL, net_score). Headline phrases count double (the headline states
+    the actual market move; summaries often add background like 'profit rose' that can point the other way)."""
     bull = sum(w for rx, w in _BULL_RX if rx.search(text))
     bear = sum(w for rx, w in _BEAR_RX if rx.search(text))
+    if headline:
+        bull += sum(w for rx, w in _BULL_RX if rx.search(headline))
+        bear += sum(w for rx, w in _BEAR_RX if rx.search(headline))
+        bull += 3 * len(_MOVE_BULL_RX.findall(headline))
+        bear += 3 * len(_MOVE_BEAR_RX.findall(headline))
     net = bull - bear
     if bull >= 2 and bear >= 2 and abs(net) <= 1:
         return "MIXED", net
