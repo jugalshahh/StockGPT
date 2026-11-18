@@ -15,7 +15,9 @@ import {
   Sparkles,
   Bot,
   Plus,
-  Bell
+  Bell,
+  Sun,
+  Moon
 } from 'lucide-react';
 import AddFundsModal from './components/AddFundsModal';
 import AlertsCenter from './components/alerts/AlertsCenter';
@@ -32,6 +34,7 @@ import ServerStatusBanner from './components/ServerStatusBanner';
 import { Newspaper } from 'lucide-react';
 import { API_BASE_URL, WS_BASE_URL } from './config';
 import { apiFetch, loadStoredUser, storeUser } from './api';
+import { useTheme, toggleTheme } from './theme';
 
 // Lazy-load modal/drawer components to reduce initial bundle footprint
 const StrategyLab = lazy(() => import('./components/StrategyLab'));
@@ -40,6 +43,7 @@ const NewsScreenerStation = lazy(() => import('./components/NewsScreenerStation'
 
 export default function App() {
   // Restored from storage only if it carries a session token; validated against /api/auth/me below
+  const theme = useTheme();
   const [currentUser, setCurrentUser] = useState(() => loadStoredUser());
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -647,6 +651,15 @@ export default function App() {
 
           {/* Action Tools Cluster: AI Copilot, Strategy Lab, News Screener */}
           <div className="flex items-center gap-2">
+            {/* Light / dark theme toggle */}
+            <button
+              onClick={toggleTheme}
+              className="p-2 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-amber-300 border border-slate-700/70 hover:border-amber-500/40 rounded-lg transition-all"
+              title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+            >
+              {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+            </button>
             {/* Strategy alerts bell */}
             <button
               onClick={() => setIsAlertsOpen(true)}

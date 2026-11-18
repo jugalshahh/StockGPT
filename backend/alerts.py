@@ -93,8 +93,9 @@ def preview(cfg_alert, limit: int = 60) -> Dict[str, Any]:
     df = closed_frame(cfg_alert.symbol, cfg_alert.interval)
     events, pos, label = evaluate_config(cfg_alert, df)
     last_ts = int(df.index[-1].timestamp())
+    tfmt = "%d %b %Y" if cfg_alert.interval == "1d" else "%d %b %Y %H:%M"
     sigs = [{"time": int(e["bar_time"].timestamp()), "action": e["action"], "price": e["price"], "reason": e["reason"],
-             "time_ist": e["bar_time"].strftime("%d %b %Y %H:%M")} for e in events][-limit:]
+             "time_ist": e["bar_time"].strftime(tfmt)} for e in events][-limit:]
     return {"strategy": label, "symbol": cfg_alert.symbol, "interval": cfg_alert.interval, "bars": len(df),
             "last_closed_bar": df.index[-1].strftime("%d %b %Y %H:%M"), "position": pos,
             "fires_on_last_bar": [s for s in sigs if s["time"] == last_ts], "signals": sigs}

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./theme-light.css";
 
 @theme {
   --color-dark-900: #0b0e14;
@@ -12,19 +13,60 @@
   --color-trade-blue: #2962ff;
 }
 
+/* Page-level tokens (dark is the default look) */
 :root {
   color-scheme: dark;
+  --app-bg: #0b0e14;
+  --app-fg: #e1e7ec;
+  --option-bg: #121721;
+  --option-fg: #e1e7ec;
+  --scroll-track: #121721;
+  --scroll-thumb: #242e42;
+  --scroll-thumb-hover: #3b4861;
+}
+
+/* Light mode: the slate/accent palette is remapped in theme-light.css;
+   here we swap the app surfaces and the "white" text colour */
+html.light {
+  color-scheme: light;
+  --app-bg: #eef1f6;
+  --app-fg: #1e293b;
+  --option-bg: #ffffff;
+  --option-fg: #1e293b;
+  --scroll-track: #eef1f6;
+  --scroll-thumb: #cbd5e1;
+  --scroll-thumb-hover: #94a3b8;
+
+  --color-dark-900: #f4f6fa;
+  --color-dark-800: #ffffff;
+  --color-dark-700: #eef2f7;
+  --color-dark-600: #e2e8f0;
+  --color-trade-greenLight: #058a72;
+  --color-trade-redLight: #e0293a;
+  --color-white: #0f172a;
+  --color-black: #0f172a;
+}
+
+/* Soften modal backdrops and heavy shadows on the light surface */
+html.light [class*="bg-black/"] {
+  background-color: rgb(15 23 42 / 0.35);
+}
+html.light :is(.shadow-lg, .shadow-xl, .shadow-2xl) {
+  --tw-shadow-color: rgb(15 23 42 / 0.08);
 }
 
 /* Native dropdown lists ignore the page theme in some browsers and render white-on-white:
-   give every <option> an explicit dark background and light text */
+   give every <option> an explicit background and text colour */
 select {
   color-scheme: dark;
 }
+html.light select {
+  color-scheme: light;
+}
 select option,
 select optgroup {
-  background-color: #121721;
-  color: #e1e7ec;
+  background-color: var(--option-bg);
+  color: var(--option-fg);
 }
 select option:checked {
   background-color: #2962ff;
@@ -34,10 +76,11 @@ select option:checked {
 body {
   margin: 0;
   padding: 0;
-  background-color: #0b0e14;
-  color: #e1e7ec;
+  background-color: var(--app-bg);
+  color: var(--app-fg);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   overflow: hidden;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 /* Custom sleek scrollbar */
@@ -47,14 +90,14 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: #121721;
+  background: var(--scroll-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #242e42;
+  background: var(--scroll-thumb);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b4861;
+  background: var(--scroll-thumb-hover);
 }

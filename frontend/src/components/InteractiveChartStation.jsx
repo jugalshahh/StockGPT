@@ -19,6 +19,7 @@ import {
   Redo2
 } from 'lucide-react';
 import { calculateEMA, calculateVWAP, calculateRSI } from '../utils/indicators';
+import { useTheme, getTheme, CHART_THEMES } from '../theme';
 
 // ==================== TRADINGVIEW DRAWINGS PRIMITIVE PLUGIN ====================
 // Implements Lightweight Charts v5 ISeriesPrimitive so that shapes are drawn directly
@@ -365,6 +366,7 @@ export default function InteractiveChartStation({
   const [showVWAP, setShowVWAP] = useState(true);
   const candlesHaveVolume = useMemo(() => (candles || []).some((c) => (c.volume || 0) > 0), [candles]);
   const [showRSI, setShowRSI] = useState(false);
+  const theme = useTheme();
 
   // References to keep plugin renderer synchronized with latest React state
   const drawingsRef = useRef(drawings);
@@ -539,21 +541,22 @@ export default function InteractiveChartStation({
     if (!chartContainerRef.current) return;
     chartContainerRef.current.innerHTML = '';
 
+    const ct = CHART_THEMES[getTheme()];
     const chart = createChart(chartContainerRef.current, {
       layout: {
-        background: { type: ColorType.Solid, color: '#121721' },
-        textColor: '#94a3b8',
+        background: { type: ColorType.Solid, color: ct.background },
+        textColor: ct.text,
         fontSize: 12,
       },
       grid: {
-        vertLines: { color: '#1e293b' },
-        horzLines: { color: '#1e293b' },
+        vertLines: { color: ct.grid },
+        horzLines: { color: ct.grid },
       },
       crosshair: {
         // Normal mode: crosshair moves freely across ANY price/coordinate (like TradingView)
         mode: CrosshairMode.Normal,
-        vertLine: { color: '#475569', width: 1, style: 2 },
-        horzLine: { color: '#475569', width: 1, style: 2 },
+        vertLine: { color: ct.crosshair, width: 1, style: 2 },
+        horzLine: { color: ct.crosshair, width: 1, style: 2 },
       },
       handleScroll: {
         mouseWheel: true,
@@ -568,7 +571,7 @@ export default function InteractiveChartStation({
         axisDoubleClickReset: true,
       },
       timeScale: {
-        borderColor: '#334155',
+        borderColor: ct.border,
         timeVisible: true,
         secondsVisible: false,
         tickMarkFormatter: (time, tickMarkType, locale) => {
@@ -604,7 +607,7 @@ export default function InteractiveChartStation({
         },
       },
       rightPriceScale: {
-        borderColor: '#334155',
+        borderColor: ct.border,
         scaleMargins: { top: 0.1, bottom: 0.25 },
       },
       autoSize: true,
@@ -627,10 +630,10 @@ export default function InteractiveChartStation({
     });
 
     // Indicators Lines
-    const ema9 = chart.addSeries(LineSeries, { color: '#00e5ff', lineWidth: 1.5, title: 'EMA 9' });
-    const ema21 = chart.addSeries(LineSeries, { color: '#ffd600', lineWidth: 1.5, title: 'EMA 21' });
-    const ema50 = chart.addSeries(LineSeries, { color: '#e040fb', lineWidth: 1.5, title: 'EMA 50' });
-    const vwap = chart.addSeries(LineSeries, { color: '#2979ff', lineWidth: 2, title: 'VWAP' });
+    const ema9 = chart.addSeries(LineSeries, { color: ct.ema9, lineWidth: 1.5, title: 'EMA 9' });
+    const ema21 = chart.addSeries(LineSeries, { color: ct.ema21, lineWidth: 1.5, title: 'EMA 21' });
+    const ema50 = chart.addSeries(LineSeries, { color: ct.ema50, lineWidth: 1.5, title: 'EMA 50' });
+    const vwap = chart.addSeries(LineSeries, { color: ct.vwap, lineWidth: 2, title: 'VWAP' });
 
     // Attach our TradingView Drawings Plugin directly to the series!
     const plugin = new TradingViewDrawingsPlugin(
@@ -750,26 +753,27 @@ export default function InteractiveChartStation({
     }
 
     rsiContainerRef.current.innerHTML = '';
+    const rt = CHART_THEMES[getTheme()];
     const rsiChart = createChart(rsiContainerRef.current, {
       layout: {
-        background: { type: ColorType.Solid, color: '#0e131d' },
-        textColor: '#94a3b8',
+        background: { type: ColorType.Solid, color: rt.subBackground },
+        textColor: rt.text,
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: '#1e293b' },
-        horzLines: { color: '#1e293b' },
+        vertLines: { color: rt.grid },
+        horzLines: { color: rt.grid },
       },
       timeScale: { visible: false },
       rightPriceScale: {
-        borderColor: '#334155',
+        borderColor: rt.border,
         scaleMargins: { top: 0.1, bottom: 0.1 },
       },
       autoSize: true,
     });
 
     const rsiSeries = rsiChart.addSeries(LineSeries, {
-      color: '#b388ff',
+      color: rt.rsi,
       lineWidth: 2,
       title: 'RSI 14',
     });
@@ -777,7 +781,7 @@ export default function InteractiveChartStation({
     // Reference lines
     rsiSeries.createPriceLine({ price: 70, color: '#f23645', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Overbought (70)' });
     rsiSeries.createPriceLine({ price: 30, color: '#089981', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Oversold (30)' });
-    rsiSeries.createPriceLine({ price: 50, color: '#64748b', lineWidth: 1, lineStyle: 3, axisLabelVisible: false });
+    rsiSeries.createPriceLine({ price: 50, color: rt.midLine, lineWidth: 1, lineStyle: 3, axisLabelVisible: false });
 
     rsiChartRef.current = rsiChart;
     rsiSeriesRef.current = rsiSeries;
@@ -793,6 +797,31 @@ export default function InteractiveChartStation({
       rsiChartRef.current = null;
     };
   }, [showRSI]);
+
+  // 3b. Re-colour charts when the light/dark theme changes
+  useEffect(() => {
+    const ct = CHART_THEMES[theme];
+    const base = {
+      layout: { background: { type: ColorType.Solid, color: ct.background }, textColor: ct.text },
+      grid: { vertLines: { color: ct.grid }, horzLines: { color: ct.grid } },
+      rightPriceScale: { borderColor: ct.border },
+    };
+    chartRef.current?.applyOptions({
+      ...base,
+      crosshair: { vertLine: { color: ct.crosshair }, horzLine: { color: ct.crosshair } },
+      timeScale: { borderColor: ct.border },
+    });
+    ema9SeriesRef.current?.applyOptions({ color: ct.ema9 });
+    ema21SeriesRef.current?.applyOptions({ color: ct.ema21 });
+    ema50SeriesRef.current?.applyOptions({ color: ct.ema50 });
+    vwapSeriesRef.current?.applyOptions({ color: ct.vwap });
+    rsiChartRef.current?.applyOptions({
+      ...base,
+      layout: { ...base.layout, background: { type: ColorType.Solid, color: ct.subBackground } },
+    });
+    rsiSeriesRef.current?.applyOptions({ color: ct.rsi });
+    pluginRef.current?.requestUpdate?.();
+  }, [theme]);
 
   // 4. Update Candles & Indicators Data
   const hasFittedRef = useRef(false);
