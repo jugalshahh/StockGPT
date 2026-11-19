@@ -5,6 +5,9 @@ import csv
 import os
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import yfinance as yf
 
 from indices import INDICES, resolve_index, is_index, yahoo_ticker, search_indices, catalog_item
@@ -23,6 +26,9 @@ NSE_DEFAULT_BASE_PRICES = {
     "KOTAKBANK": 1810.0,
     "LT": 3650.0
 }
+
+_CANDLE_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="candles")
+
 
 class MarketDataProvider:
     def __init__(self):
@@ -296,26 +302,111 @@ class MarketDataProvider:
         return q
 
     _CANDLE_TTL = {"1m": 20, "2m": 30, "5m": 60, "15m": 120, "30m": 180, "1h": 300, "2h": 300, "4h": 600, "1d": 900, "1wk": 3600}
+    # Short Yahoo window used to top up an already-cached series (instead of re-downloading 7-60 days)
+    _INCREMENTAL_PERIOD = {"1m": "1d", "5m": "5d", "15m": "5d", "1h": "5d", "1d": "5d"}
 
-    def get_historical_candles(self, symbol: str, interval: str = "5m", period: str = "5d") -> List[Dict[str, Any]]:
-        """Cached wrapper: identical chart/copilot requests within the TTL never hit Yahoo again."""
-        import threading
+    # Per-thread "were the last candles simulated?" flag: callers read it right after their own call, so it must
+    # not be overwritten by another request running at the same moment.
+    _tl = threading.local()
+
+    @property
+    def _last_candles_synthetic(self) -> bool:
+        return getattr(self._tl, "synthetic", False)
+
+    @_last_candles_synthetic.setter
+    def _last_candles_synthetic(self, v: bool) -> None:
+        self._tl.synthetic = bool(v)
+
+    def _candle_state(self):
         if not hasattr(self, "_candle_cache"):
             self._candle_cache: Dict[tuple, tuple] = {}
+        if not hasattr(self, "_candle_lock"):
             self._candle_lock = threading.Lock()
+            self._candle_inflight: Dict[tuple, threading.Event] = {}
+        return self._candle_cache
+
+    def get_historical_candles(self, symbol: str, interval: str = "5m", period: str = "5d",
+                               allow_stale: bool = False) -> List[Dict[str, Any]]:
+        """Cached candles.
+
+        * fresh cache (within the interval's TTL): returned immediately
+        * expired cache: topped up with a short Yahoo window (1-5 days) merged into the cached series, not a full
+          re-download; with allow_stale=True (the chart) the cached series is returned at once and topped up in
+          the background (stale-while-revalidate)
+        * nothing cached: full fetch; identical concurrent requests share one download
+        """
+        cache = self._candle_state()
         key = (self._normalize_symbol(symbol), interval, period)
-        now = time.time()
-        hit = self._candle_cache.get(key)
-        if hit and now - hit[0] < self._CANDLE_TTL.get(interval, 120):
+        hit = cache.get(key)
+        if hit and time.time() - hit[0] < self._CANDLE_TTL.get(interval, 120):
+            self._last_candles_synthetic = False
             return list(hit[1])
-        candles = self._fetch_historical_candles(symbol, interval, period)
-        if candles and not getattr(self, "_last_candles_synthetic", False):
-            with self._candle_lock:
-                self._candle_cache[key] = (now, candles)
-                if len(self._candle_cache) > 500:  # bound memory
-                    for k in sorted(self._candle_cache, key=lambda k: self._candle_cache[k][0])[:100]:
-                        self._candle_cache.pop(k, None)
-        return list(candles)
+        if hit and allow_stale:
+            self._refresh_async(key, symbol, interval, period)
+            self._last_candles_synthetic = False
+            return list(hit[1])
+        return list(self._refresh_candles(key, symbol, interval, period))
+
+    def _refresh_async(self, key, symbol, interval, period) -> None:
+        with self._candle_lock:
+            if key in self._candle_inflight:
+                return
+        _CANDLE_POOL.submit(self._refresh_candles, key, symbol, interval, period)
+
+    def _refresh_candles(self, key, symbol, interval, period) -> List[Dict[str, Any]]:
+        cache = self._candle_state()
+        with self._candle_lock:
+            ev = self._candle_inflight.get(key)
+            owner = ev is None
+            if owner:
+                ev = self._candle_inflight[key] = threading.Event()
+        if not owner:                                   # someone is already fetching exactly this: share it
+            ev.wait(30)
+            hit = cache.get(key)
+            if hit:
+                self._last_candles_synthetic = False
+                return hit[1]
+        try:
+            hit = cache.get(key)
+            if hit and interval in self._INCREMENTAL_PERIOD:
+                candles = self._top_up(key[0], interval, hit[1])
+            else:
+                candles = self._fetch_historical_candles(symbol, interval, period)
+            if candles and not self._last_candles_synthetic:
+                with self._candle_lock:
+                    cache[key] = (time.time(), candles)
+                    if len(cache) > 500:  # bound memory
+                        for k in sorted(cache, key=lambda k: cache[k][0])[:100]:
+                            cache.pop(k, None)
+            elif hit:                                    # Yahoo hiccup: keep serving what we had
+                self._last_candles_synthetic = False
+                return hit[1]
+            return candles
+        finally:
+            if owner:
+                with self._candle_lock:
+                    self._candle_inflight.pop(key, None)
+                ev.set()
+
+    @staticmethod
+    def _merge(base: List[Dict[str, Any]], fresh: List[Dict[str, Any]], cap: int = 0) -> List[Dict[str, Any]]:
+        """base + fresh by candle time; fresh wins (the newest bar may still be forming)."""
+        if not fresh:
+            return list(base)
+        first = fresh[0]["time"]
+        out = [c for c in base if c["time"] < first] + list(fresh)
+        return out[-cap:] if cap and len(out) > cap else out
+
+    def _top_up(self, clean_sym: str, interval: str, cached: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Fetch only the last 1-5 days and merge them into the cached series."""
+        import candle_store
+        fresh = self._fetch_yahoo_candles(clean_sym, interval, self._INCREMENTAL_PERIOD[interval])
+        if not fresh or self._last_candles_synthetic:
+            self._last_candles_synthetic = False
+            return cached
+        if interval in candle_store.STORED_INTERVALS:
+            _CANDLE_POOL.submit(candle_store.upsert, clean_sym, interval, fresh)
+        return self._merge(cached, fresh, candle_store.MAX_BARS.get(interval, 0) or max(len(cached), len(fresh)))
 
     # Longest history Yahoo serves per interval (asking for more returns nothing)
     _YAHOO_MAX_PERIOD = {"1m": "7d", "2m": "60d", "5m": "60d", "15m": "60d", "30m": "60d", "1h": "730d",
@@ -329,12 +420,14 @@ class MarketDataProvider:
         import candle_store
         clean_sym = self._normalize_symbol(symbol)
         fresh = self._fetch_yahoo_candles(clean_sym, interval, period)
-        synthetic = getattr(self, "_last_candles_synthetic", False)
+        synthetic = self._last_candles_synthetic
         if interval not in candle_store.STORED_INTERVALS:
             return fresh
-        if fresh and not synthetic:
-            candle_store.upsert(clean_sym, interval, fresh)
         stored = candle_store.load(clean_sym, interval)
+        if fresh and not synthetic:
+            # The database write happens in the background: the chart never waits for it
+            _CANDLE_POOL.submit(candle_store.upsert, clean_sym, interval, fresh)
+            return self._merge(stored, fresh, candle_store.MAX_BARS.get(interval, 0))
         if stored:
             self._last_candles_synthetic = False
             return stored

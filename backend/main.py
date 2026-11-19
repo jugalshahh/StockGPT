@@ -5,8 +5,9 @@ from dotenv import load_dotenv
 # Ensure environment variables are loaded immediately on backend start
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
-from fastapi import FastAPI, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlmodel import Session, select
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
@@ -30,6 +31,8 @@ from news_service import news_service
 logger = logging.getLogger("stockgpt.api")
 
 app = FastAPI(title="Indian Market Paper Trading API", version="1.0.0")
+# Candle/screener JSON is 100-500 KB; gzip cuts it ~80% (the chart loads much faster on slow links)
+app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=5)
 
 # Security optimization: Restrict CORS origins with fallback for local dev
 allowed_origins_env = os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
@@ -148,8 +151,9 @@ def get_candles(
     period: str = Query("5d", description="1d, 5d, 1mo, 3mo, 1y")
 ):
     """Returns historical OHLCV candles formatted for TradingView Lightweight Charts"""
-    candles = market_data.get_historical_candles(symbol, interval=interval, period=period)
-    return {
+    # allow_stale: an expired cache is returned instantly and topped up in the background (the next poll gets it)
+    candles = market_data.get_historical_candles(symbol, interval=interval, period=period, allow_stale=True)
+    payload = {
         "symbol": market_data._normalize_symbol(symbol),
         "is_index": market_data.is_index(symbol),
         "interval": interval,
@@ -157,6 +161,9 @@ def get_candles(
         "count": len(candles),
         "candles": candles
     }
+    # Plain json.dumps is ~10x faster than FastAPI's generic encoder on thousands of candles
+    import json as _json
+    return Response(content=_json.dumps(payload, separators=(",", ":")), media_type="application/json")
 
 @app.get("/api/market/status")
 def get_market_status():
@@ -505,7 +512,8 @@ def ai_copilot_stream(req: AICopilotQueryRequest, authorization: Optional[str] =
             yield sse("error", {"detail": f"AI Copilot Error: {e}"})
 
     return StreamingResponse(events(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+                                      "Content-Encoding": "identity"})   # never gzip-buffer the token stream
 
 
 @app.get("/api/ai/rag-status")

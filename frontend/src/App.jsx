@@ -328,29 +328,43 @@ export default function App() {
     }
   };
 
-  const fetchCandles = async (sym, tf) => {
+  // Candles: per symbol+timeframe client cache, so switching timeframe paints instantly from memory while a fresh
+  // copy loads in the background. A sequence number drops responses for a symbol/timeframe you've left
+  // (otherwise a slow 1m reply could land after you switched to 5m and overwrite the chart).
+  const CANDLE_PERIOD = { '1m': '7d', '5m': '60d', '15m': '60d', '1h': '730d', '2h': '730d', '4h': '730d', '1d': '5y' };
+  const candleCacheRef = useRef(new Map());          // `${sym}|${tf}` -> { candles, at }
+  const candleReqRef = useRef(0);
+  const viewRef = useRef({ sym: activeSymbol, tf: timeframe });
+  viewRef.current = { sym: activeSymbol, tf: timeframe };
+
+  const loadCandles = useCallback(async (sym, tf) => {
+    const res = await fetch(`${API_BASE_URL}/api/market/candles/${sym}?interval=${tf}&period=${CANDLE_PERIOD[tf] || '5d'}`);
+    const data = await res.json();
+    if (!data?.candles?.length) return null;
+    const cache = candleCacheRef.current;
+    cache.set(`${sym}|${tf}`, { candles: data.candles, at: Date.now() });
+    if (cache.size > 40) cache.delete(cache.keys().next().value);   // bound memory (oldest first)
+    return data.candles;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const fetchCandles = useCallback(async (sym, tf, { background = false } = {}) => {
+    const seq = ++candleReqRef.current;
+    const hit = candleCacheRef.current.get(`${sym}|${tf}`);
+    if (hit && !background) setCandles(hit.candles);              // instant paint from memory
     try {
-      // Full history per timeframe. 1m/5m/15m also include the server's stored candles, so older sessions
-      // stay visible beyond Yahoo's 7-day (1m) / 60-day (5m, 15m) window and grow every trading day.
-      const periodMap = {
-        '1m': '7d',
-        '5m': '60d',
-        '15m': '60d',
-        '1h': '730d',
-        '2h': '730d',
-        '4h': '730d',
-        '1d': '5y',
-      };
-      const period = periodMap[tf] || '5d';
-      const res = await fetch(`${API_BASE_URL}/api/market/candles/${sym}?interval=${tf}&period=${period}`);
-      const data = await res.json();
-      if (data && data.candles) {
-        setCandles(data.candles);
-      }
+      const fresh = await loadCandles(sym, tf);
+      // Ignore if the user has moved on, or a newer request for this view already answered
+      if (!fresh || seq !== candleReqRef.current) return;
+      if (viewRef.current.sym !== sym || viewRef.current.tf !== tf) return;
+      setCandles((prev) => {
+        if (prev.length === fresh.length && prev.length && prev[prev.length - 1].time === fresh[fresh.length - 1].time
+            && prev[prev.length - 1].close === fresh[fresh.length - 1].close) return prev;   // unchanged: no re-render
+        return fresh;
+      });
     } catch (e) {
       console.error('Failed to fetch candles:', e);
     }
-  };
+  }, [loadCandles]);
 
   useEffect(() => {
     fetchWatchlist();
@@ -367,7 +381,35 @@ export default function App() {
 
   useEffect(() => {
     fetchCandles(activeSymbol, timeframe);
-  }, [activeSymbol, timeframe]);
+  }, [activeSymbol, timeframe, fetchCandles]);
+
+  // Preload the other timeframes for this symbol once the chart is up, one at a time when the browser is idle,
+  // so the next timeframe switch shows candles immediately.
+  useEffect(() => {
+    let cancelled = false;
+    const order = ['5m', '1m', '15m', '1d', '1h', '4h', '2h'].filter((t) => t !== timeframe);
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 400));
+    const run = async () => {
+      for (const tf of order) {
+        if (cancelled) return;
+        const hit = candleCacheRef.current.get(`${activeSymbol}|${tf}`);
+        if (hit && Date.now() - hit.at < 60000) continue;
+        try { await loadCandles(activeSymbol, tf); } catch { /* best effort */ }
+        await new Promise((r) => idle(r));
+      }
+    };
+    const t = setTimeout(run, 1500);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [activeSymbol, timeframe, loadCandles]);
+
+  // While the market is open, quietly refresh the visible candles so closed bars and indicators stay exact
+  useEffect(() => {
+    if (!marketStatus.is_open) return undefined;
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchCandles(activeSymbol, timeframe, { background: true });
+    }, 30000);
+    return () => clearInterval(id);
+  }, [marketStatus.is_open, activeSymbol, timeframe, fetchCandles]);
 
   // 2. WebSocket Real-Time Stream
   // One persistent socket with exponential-backoff reconnect; subscriptions are updated in place.

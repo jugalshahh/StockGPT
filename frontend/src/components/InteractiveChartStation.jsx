@@ -31,6 +31,9 @@ import IndicatorSettings from './chart/IndicatorSettings';
 
 // ==================== MAIN COMPONENT ====================
 
+// Bar length per timeframe (1d has no intraday rollover)
+const TF_SECONDS = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "2h": 7200, "4h": 14400 };
+
 function InteractiveChartStation({
   symbol = 'RELIANCE',
   candles = [],
@@ -725,6 +728,24 @@ function InteractiveChartStation({
       const cur = currentCandleRef.current;
       if (!cur) return;
 
+      // New bar when the tick belongs to the next slot (slots are aligned to the 09:15 IST open, like NSE/Yahoo).
+      // Without this the last candle kept stretching after its minute ended and the chart looked frozen.
+      const step = TF_SECONDS[timeframe];
+      if (step) {
+        const t = Number(currentTick.timestamp) || Math.floor(Date.now() / 1000);
+        const open915 = Math.floor((t + 19800) / 86400) * 86400 - 19800 + (9 * 60 + 15) * 60;
+        if (t >= open915) {
+          const slot = open915 + Math.floor((t - open915) / step) * step;
+          if (slot > cur.time) {
+            const bar = { time: slot, open: currentTick.ltp, high: currentTick.ltp, low: currentTick.ltp, close: currentTick.ltp };
+            currentCandleRef.current = bar;
+            candleSeriesRef.current.update(bar);
+            pluginRef.current?.requestUpdate();
+            return;
+          }
+        }
+      }
+
       // Update current running bar's high, low, and close with the live tick
       const updated = {
         time: cur.time,
@@ -737,7 +758,7 @@ function InteractiveChartStation({
       candleSeriesRef.current.update(updated);
       pluginRef.current?.requestUpdate();
     } catch (e) {}
-  }, [currentTick, symbol, candles, isMarketOpen]);
+  }, [currentTick, symbol, candles, isMarketOpen, timeframe]);
 
   // ==================== INTERACTIVE MOUSE / DRAWING HANDLERS ====================
 
