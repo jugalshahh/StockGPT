@@ -30,7 +30,7 @@ TRANSIENT_MARKERS = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloa
 
 # Live documents produced at question time (rag/live.py, rag/deep.py)
 LIVE_KINDS = ("alerts", "candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot",
-              "status", "market", "movers", "screener")
+              "status", "market", "movers", "screener", "fundamentals")
 
 MAX_HISTORY_TURNS = 8          # last N user/assistant messages kept for follow-ups
 MAX_HISTORY_CHARS = 1500       # per message, to keep prompts small
@@ -444,48 +444,71 @@ class StockAICopilot:
         lines += ["", f"_⚡ Instant answer from StockGPT's local knowledge base ({why}). Ask again shortly for a full AI answer._"]
         return "\n".join(lines).strip()
 
-    # ------------------------------------------------------------------ public
+    # ------------------------------------------------------------------ shared preparation
 
-    def generate_copilot_response(
-        self,
-        user_query: str,
-        market_snapshot: Dict[str, Any],
-        conversation_history: Optional[List[Dict[str, str]]] = None,
-        rag: Optional[Dict[str, Any]] = None,
-        user_key: str = "anon",
-    ) -> Dict[str, Any]:
+    @staticmethod
+    def _data_used(market_snapshot: Dict[str, Any], rag: Dict[str, Any], chart_question: bool) -> List[List[str]]:
+        """The exact numbers / sources an answer was built from (shown under the answer)."""
+        rows: List[List[str]] = []
+        if chart_question and not market_snapshot.get("error"):
+            t = market_snapshot.get("trend", {}) or {}
+            m = market_snapshot.get("momentum", {}) or {}
+            v = market_snapshot.get("volatility", {}) or {}
+            vv = market_snapshot.get("volume_and_vwap", {}) or {}
+            lv = market_snapshot.get("key_levels", {}) or {}
+            mac = market_snapshot.get("macro_multi_tf") or {}
+            f = lambda x: "n/a" if x is None else (f"{float(x):,.2f}" if isinstance(x, (int, float)) else str(x))
+            rows += [
+                ["Chart", f"{market_snapshot.get('symbol')} · {market_snapshot.get('timeframe')} · "
+                          f"{(market_snapshot.get('range_context') or {}).get('candles_analyzed', '?')} closed candles"],
+                ["Last price", f(market_snapshot.get("current_ltp"))],
+                ["Trend", f"{t.get('bias')} - {t.get('status')}"],
+                ["EMA 9 / 21 / 50", f"{f(t.get('ema_9'))} / {f(t.get('ema_21'))} / {f(t.get('ema_50'))}"],
+                ["RSI(14)", f"{f(m.get('rsi_14'))} ({m.get('condition', '')})"],
+                ["ATR(14)", f"{f(v.get('atr_14'))} ({v.get('atr_pct_of_price')}% of price)"],
+            ]
+            if vv.get("vwap") is not None:
+                rows.append(["VWAP", f"{f(vv.get('vwap'))} - {vv.get('price_vs_vwap')}"])
+            if lv.get("nearest_supports") or lv.get("nearest_resistances"):
+                rows.append(["Supports / resistances", f"{', '.join(f(x) for x in lv.get('nearest_supports') or []) or '-'} / "
+                                                        f"{', '.join(f(x) for x in lv.get('nearest_resistances') or []) or '-'}"])
+            if mac:
+                rows.append(["Higher timeframe", f"{mac.get('macro_bias')} - {mac.get('alignment_with_current')}"])
+        live = [d for d in (rag.get("docs") or []) if getattr(d, "kind", "") in LIVE_KINDS]
+        if live:
+            rows.append(["Live data", "; ".join(d.title for d in live[:6])])
+        if rag.get("ms") is not None:
+            rows.append(["Knowledge base", f"{len(rag.get('docs') or [])} items retrieved in {rag.get('ms')} ms"])
+        return rows
+
+    def _prepare(self, user_query, market_snapshot, conversation_history, rag, user_key):
         user_query = (user_query or "").strip()[:MAX_QUERY_CHARS]
         query_lower = user_query.lower()
-
         pattern_keywords = ["pattern", "double top", "double bottom", "w-pattern", "m-pattern", "head and shoulders",
                             "rejection", "consolidation", "triangle", "flag", "wedge"]
         level_keywords = ["stoploss", "stop loss", "stop-loss", " sl", "target", "entry", "exit", "risk reward",
                           "risk:reward", "r:r"]
         asked_patterns = self._user_asked_for(query_lower, pattern_keywords)
         asked_levels = self._user_asked_for(" " + query_lower, level_keywords)
-        patterns_to_return = market_snapshot.get("detected_patterns", []) if asked_patterns else []
-
+        rag = rag or {}
+        intents = set(rag.get("intents") or ["chart"])
+        about_active = rag.get("about_active", True)
+        chart_question = "chart" in intents and about_active
+        has_live = any(getattr(d, "kind", "") in LIVE_KINDS for d in rag.get("docs") or [])
         base = {
             "symbol": market_snapshot.get("symbol"),
             "timeframe": market_snapshot.get("timeframe"),
             "trend_bias": market_snapshot.get("trend", {}).get("bias"),
             "current_ltp": market_snapshot.get("current_ltp"),
             "rsi": market_snapshot.get("momentum", {}).get("rsi_14"),
-            "patterns": patterns_to_return,
+            "patterns": (market_snapshot.get("detected_patterns", []) if asked_patterns and about_active else []),
             "key_levels": market_snapshot.get("key_levels", {}),
             "macro_multi_tf": market_snapshot.get("macro_multi_tf"),
-            "sources": (rag or {}).get("sources", []),
-            "intents": (rag or {}).get("intents", ["chart"]),
+            "sources": rag.get("sources", []),
+            "intents": rag.get("intents", ["chart"]),
             "is_index": str(market_snapshot.get("instrument_type", "")).startswith("INDEX"),
+            "data_used": self._data_used(market_snapshot, rag, chart_question),
         }
-
-        rag = rag or {}
-        intents = set(rag.get("intents") or ["chart"])
-        about_active = rag.get("about_active", True)
-        chart_question = "chart" in intents and about_active
-        has_live = any(getattr(d, "kind", "") in LIVE_KINDS for d in rag.get("docs") or [])
-        if not about_active:
-            base["patterns"] = []
         context_payload = dict(market_snapshot)
         if not asked_patterns:
             context_payload["detected_patterns"] = []
@@ -500,54 +523,136 @@ class StockAICopilot:
                 text = self._offline_rag_answer(user_query, rag, reason)
             if text is None:
                 text = self._offline_analysis(user_query, market_snapshot, reason, asked_patterns, asked_levels)
-            return {**base, "answer": text, "source": "offline", "model": None}
-
-        if not self.client:
-            return offline("not_configured")
+            return {"answer": text, "source": "offline", "model": None}
 
         import hashlib
         last_bar = (market_snapshot.get("recent_candles") or [{}])[-1]
+        # Same question + same symbol/timeframe + same closed candle + same live data minute -> cached answer
         cache_key = hashlib.sha1(json.dumps([
             user_key, hashlib.sha1((rag.get("context") or "").encode()).hexdigest(),
             market_snapshot.get("symbol"), market_snapshot.get("timeframe"), query_lower, last_bar,
+            int(time.time() // 60),
             [(t.get("role"), (t.get("content") or "")[:200]) for t in (conversation_history or [])[-MAX_HISTORY_TURNS:]],
         ], default=str).encode()).hexdigest()
-        hit = self._answer_cache.get(cache_key)
-        if hit and time.time() - hit[0] < 120:
-            return {**base, **hit[1], "cached": True}
+        evidence = (rag.get("context") or "") + "\n" + json.dumps(context_payload, default=str)
+        return {"query": user_query, "base": base, "payload": context_payload, "offline": offline,
+                "cache_key": cache_key, "evidence": evidence, "rag": rag}
 
+    def _cache_put(self, key, answer):
+        self._answer_cache[key] = (time.time(), answer)
+        if len(self._answer_cache) > 300:
+            for k in sorted(self._answer_cache, key=lambda k: self._answer_cache[k][0])[:100]:
+                self._answer_cache.pop(k, None)
+
+    def _cache_get(self, key):
+        hit = self._answer_cache.get(key)
+        return hit[1] if hit and time.time() - hit[0] < 120 else None
+
+    def _fact_check(self, contents, result, evidence):
+        check = verify_figures(result["text"], evidence)
+        if len(check["unsupported"]) >= 2 and len(check["unsupported"]) > 0.25 * max(1, check["checked"]):
+            # Self-correction pass: one retry restricted to figures that exist in the data
+            try:
+                bad = ", ".join(check["unsupported"][:8])
+                retry = contents + [
+                    types.Content(role="model", parts=[types.Part(text=result["text"])]),
+                    types.Content(role="user", parts=[types.Part(text=(
+                        f"Fact-check failed: these figures do not appear in the data provided: {bad}. Rewrite the answer "
+                        "using only numbers that appear in the KNOWLEDGE BASE / LIVE DATA / chart snapshot (derived values "
+                        "such as risk:reward are fine if you show the inputs). Say plainly when something is unavailable."))]),
+                ]
+                second = self._call_gemini(retry)
+                check2 = verify_figures(second["text"], evidence)
+                if len(check2["unsupported"]) < len(check["unsupported"]):
+                    check2["corrected"] = True
+                    return second, check2
+            except Exception as e:
+                logger.warning("Fact-check retry failed: %s", e)
+        return result, check
+
+    # ------------------------------------------------------------------ public
+
+    def generate_copilot_response(
+        self,
+        user_query: str,
+        market_snapshot: Dict[str, Any],
+        conversation_history: Optional[List[Dict[str, str]]] = None,
+        rag: Optional[Dict[str, Any]] = None,
+        user_key: str = "anon",
+    ) -> Dict[str, Any]:
+        prep = self._prepare(user_query, market_snapshot, conversation_history, rag, user_key)
+        base = prep["base"]
+        if not self.client:
+            return {**base, **prep["offline"]("not_configured")}
+        cached = self._cache_get(prep["cache_key"])
+        if cached:
+            return {**base, **cached, "cached": True}
         try:
-            contents = self._build_contents(user_query, context_payload, conversation_history, rag)
-            result = self._call_gemini(contents)
-            evidence = (rag.get("context") or "") + "\n" + json.dumps(context_payload, default=str)
-            check = verify_figures(result["text"], evidence)
-            if len(check["unsupported"]) >= 2 and len(check["unsupported"]) > 0.25 * max(1, check["checked"]):
-                # Self-correction pass: one retry restricted to figures that exist in the data
-                try:
-                    bad = ", ".join(check["unsupported"][:8])
-                    retry = contents + [
-                        types.Content(role="model", parts=[types.Part(text=result["text"])]),
-                        types.Content(role="user", parts=[types.Part(text=(
-                            f"Fact-check failed: these figures do not appear in the data provided: {bad}. Rewrite the answer "
-                            "using only numbers that appear in the KNOWLEDGE BASE / LIVE DATA / chart snapshot (derived values "
-                            "such as risk:reward are fine if you show the inputs). Say plainly when something is unavailable."))]),
-                    ]
-                    second = self._call_gemini(retry)
-                    check2 = verify_figures(second["text"], evidence)
-                    if len(check2["unsupported"]) < len(check["unsupported"]):
-                        result, check = second, check2
-                        check["corrected"] = True
-                except Exception as e:
-                    logger.warning("Fact-check retry failed: %s", e)
+            contents = self._build_contents(prep["query"], prep["payload"], conversation_history, prep["rag"])
+            result, check = self._fact_check(contents, self._call_gemini(contents), prep["evidence"])
             answer = {"answer": result["text"], "source": "gemini", "model": result["model"], "verification": check}
-            self._answer_cache[cache_key] = (time.time(), answer)
-            if len(self._answer_cache) > 300:
-                for k in sorted(self._answer_cache, key=lambda k: self._answer_cache[k][0])[:100]:
-                    self._answer_cache.pop(k, None)
+            self._cache_put(prep["cache_key"], answer)
             return {**base, **answer}
         except Exception as e:
             logger.error("All Gemini models failed: %s", e)
-            return offline("busy")
+            return {**base, **prep["offline"]("busy")}
+
+    def stream_copilot_response(self, user_query, market_snapshot, conversation_history=None, rag=None, user_key="anon"):
+        """Yields (event, data): meta -> delta* -> [replace] -> done. Text arrives as Gemini writes it; the
+        figure check runs on the finished answer and, if it fails, a corrected answer replaces it."""
+        prep = self._prepare(user_query, market_snapshot, conversation_history, rag, user_key)
+        yield "meta", prep["base"]
+        if not self.client:
+            ans = prep["offline"]("not_configured")
+            yield "delta", {"text": ans["answer"]}
+            yield "done", ans
+            return
+        cached = self._cache_get(prep["cache_key"])
+        if cached:
+            yield "delta", {"text": cached["answer"]}
+            yield "done", {**{k: v for k, v in cached.items() if k != "answer"}, "cached": True}
+            return
+        contents = self._build_contents(prep["query"], prep["payload"], conversation_history, prep["rag"])
+        now = time.time()
+        models = [m for m in self.models if self._cooldown_until.get(m, 0) <= now] or self.models
+        text, used, last_err = "", None, None
+        for model in models:
+            got_any = False
+            try:
+                cfg = dict(system_instruction=SYSTEM_INSTRUCTION, temperature=0.3, max_output_tokens=4096)
+                if model.startswith("gemini-2.5"):
+                    cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=768)
+                for chunk in self.client.models.generate_content_stream(model=model, contents=contents,
+                                                                        config=types.GenerateContentConfig(**cfg)):
+                    piece = getattr(chunk, "text", None) or ""
+                    if piece:
+                        got_any = True
+                        text += piece
+                        yield "delta", {"text": piece}
+                if text.strip():
+                    used = model
+                    break
+            except Exception as e:
+                last_err = e
+                logger.warning("Gemini stream %s failed: %s", model, str(e)[:200])
+                if "404" in str(e) or "NOT_FOUND" in str(e):
+                    self._cooldown_until[model] = time.time() + 6 * 3600
+                elif _is_transient(e):
+                    self._cooldown_until[model] = time.time() + 60
+                if got_any:
+                    break   # partial answer already shown: finish with what we have
+        if not text.strip():
+            logger.error("All Gemini streams failed: %s", last_err)
+            ans = prep["offline"]("busy")
+            yield "replace", {"text": ans["answer"]}
+            yield "done", ans
+            return
+        result, check = self._fact_check(contents, {"text": text, "model": used}, prep["evidence"])
+        if result["text"] != text:
+            yield "replace", {"text": result["text"]}
+        answer = {"answer": result["text"], "source": "gemini", "model": result.get("model") or used, "verification": check}
+        self._cache_put(prep["cache_key"], answer)
+        yield "done", {k: v for k, v in answer.items() if k != "answer"}
 
 
 ai_copilot = StockAICopilot()

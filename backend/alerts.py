@@ -159,7 +159,7 @@ def _paper_trade(session: Session, alert, ev: Dict[str, Any]) -> Tuple[Optional[
             tp = round(ltp * (1 + cfg.take_profit_pct / 100), 2) if cfg.take_profit_pct else None
             order = eng.place_order(user_id=alert.user_id, symbol=alert.symbol, quantity=max(1, alert.quantity),
                                     order_type=OrderType.BUY, price=ltp, product_type=product,
-                                    category=OrderCategory.MARKET, trigger_price=sl, target_price=tp, session=session)
+                                    category=OrderCategory.MARKET, trigger_price=sl, target_price=tp, session=session, ltp=ltp)
             return order.id, f"placed: BUY {max(1, alert.quantity)} @ ₹{ltp:,.2f}" + (f", SL ₹{sl:,.2f}" if sl else "") + (f", target ₹{tp:,.2f}" if tp else "")
         # SELL = exit the long position the strategy opened
         pos = session.exec(select(Position).where(Position.user_id == alert.user_id, Position.symbol == alert.symbol,
@@ -173,7 +173,7 @@ def _paper_trade(session: Session, alert, ev: Dict[str, Any]) -> Tuple[Optional[
             session.add(o)
         session.commit()
         order = eng.place_order(user_id=alert.user_id, symbol=alert.symbol, quantity=pos.quantity, order_type=OrderType.SELL,
-                                price=ltp, product_type=pos.product_type, category=OrderCategory.MARKET, session=session)
+                                price=ltp, product_type=pos.product_type, category=OrderCategory.MARKET, session=session, ltp=ltp)
         return order.id, f"placed: SELL {pos.quantity} @ ₹{ltp:,.2f}"
     except OrderExecutionError as e:
         return None, f"failed: {e}"
@@ -208,6 +208,13 @@ def _fire(session: Session, alert, ev: Dict[str, Any], label: str, stale: bool) 
                            action=ev["action"], price=ev["price"], reason=ev["reason"], bar_time=int(t.timestamp()),
                            message=msg, order_id=order_id, order_status=order_status, webhook_status=hook, read=stale))
     alert.trigger_count = (alert.trigger_count or 0) + (0 if stale else 1)
+    if not stale:
+        try:
+            import notify
+            notify.notify_user(alert.user_id, ("📈 " if ev["action"] in ("BUY", "BUY_TO_COVER") else "📉 ") + msg
+                               + (" | Paper order: " + order_status if order_status else ""))
+        except Exception:
+            pass
 
 
 def run_alert(session: Session, alert, now: Optional[float] = None) -> int:

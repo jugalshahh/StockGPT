@@ -128,38 +128,24 @@ class MarketStreamManager:
                         if isinstance(res, dict):
                             latest_quotes[sym] = res
 
-                    # Never trigger stop-loss / target fills off placeholder prices
-                    live_ltp_map = {sym: q["ltp"] for sym, q in latest_quotes.items()
-                                    if "ltp" in q and not q.get("price_unavailable")}
+                    # Order matching now lives in broker.py (runs even with no browser open);
+                    # here we only forward the ids it filled so open pages refresh their portfolio.
+                    from broker import executed_queue
+                    executed_ids = []
+                    while executed_queue:
+                        executed_ids.append(executed_queue.popleft())
 
-                    # Non-blocking trigger checking in worker thread
-                    executed_orders = await asyncio.to_thread(
-                        self._engine.check_and_execute_pending_orders, live_ltp_map
-                    )
-
-                    # Broadcast to each client based on their subscriptions
+                    # One batched TICKS message per client per second (instead of one message per symbol)
                     dead_connections = []
                     for ws, client_syms in list(self.active_connections.items()):
-                        for sym in client_syms:
-                            if sym in latest_quotes:
-                                try:
-                                    await ws.send_json({
-                                        "type": "TICK",
-                                        "data": latest_quotes[sym]
-                                    })
-                                except Exception:
-                                    dead_connections.append(ws)
-                                    break
-
-                        # If orders were triggered & filled (Target or SL), broadcast event to refresh portfolio
-                        if executed_orders:
-                            try:
-                                await ws.send_json({
-                                    "type": "ORDERS_TRIGGERED",
-                                    "data": [o.id for o in executed_orders]
-                                })
-                            except Exception:
-                                pass
+                        batch = [latest_quotes[sym] for sym in client_syms if sym in latest_quotes]
+                        try:
+                            if batch:
+                                await ws.send_json({"type": "TICKS", "data": batch})
+                            if executed_ids:
+                                await ws.send_json({"type": "ORDERS_TRIGGERED", "data": executed_ids})
+                        except Exception:
+                            dead_connections.append(ws)
 
                     for dead_ws in dead_connections:
                         self.disconnect(dead_ws)

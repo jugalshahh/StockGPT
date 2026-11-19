@@ -4,6 +4,14 @@ from models import User, Order, Position, Trade, OrderType, OrderProduct, OrderC
 from engine import PaperTradingEngine, OrderExecutionError
 from taxes import calculate_indian_charges
 
+@pytest.fixture(autouse=True)
+def market_hours(monkeypatch):
+    """These engine tests trade 'during market hours' (outside hours orders become AMOs, like a real broker)."""
+    import market_clock
+    monkeypatch.setattr(market_clock, "is_market_open", lambda *a, **k: True)
+    monkeypatch.setattr(market_clock, "after_mis_cutoff", lambda *a, **k: False)
+
+
 @pytest.fixture(name="session")
 def session_fixture():
     # In-memory SQLite for high-speed isolated testing

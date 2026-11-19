@@ -101,3 +101,21 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scroll-thumb-hover);
 }
+
+/* ---------- Phones only (< 768px). Laptop/desktop layout is untouched. ---------- */
+@media (max-width: 767px) {
+  .hide-on-phone { display: none !important; }
+  .phone-header { padding-left: 8px !important; padding-right: 8px !important; }
+  .phone-header > div { gap: 8px !important; min-width: 0; }
+  .phone-wrap {
+    height: auto !important;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 8px;
+    padding: 6px 8px !important;
+  }
+  .phone-wrap > div { flex-wrap: wrap; gap: 8px !important; }
+  .phone-wrap .w-52 { width: 9.5rem !important; }
+  html, body { overscroll-behavior: none; }
+  body { -webkit-tap-highlight-color: transparent; }
+}

@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bell, X, Pause, Play, Trash2, LineChart, Loader2, AlertTriangle, Webhook } from 'lucide-react';
 import { apiFetch } from '../../api';
+import PriceAlertsTab from './PriceAlertsTab';
+import NotificationsTab from './NotificationsTab';
 
 const ACTION_STYLE = {
   BUY: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30',
   SELL: 'text-rose-300 bg-rose-500/15 border-rose-500/30',
   SELL_SHORT: 'text-orange-300 bg-orange-500/15 border-orange-500/30',
   BUY_TO_COVER: 'text-cyan-300 bg-cyan-500/15 border-cyan-500/30',
+  CROSS_UP: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30',
+  CROSS_DOWN: 'text-rose-300 bg-rose-500/10 border-rose-500/30',
 };
+const ACTION_LABEL = { CROSS_UP: 'PRICE ▲', CROSS_DOWN: 'PRICE ▼' };
 
 function ago(iso) {
   if (!iso) return 'never';
@@ -19,8 +24,8 @@ function ago(iso) {
 }
 
 /** Manage strategy alerts and read the alert log. */
-export default function AlertsCenter({ onClose, events, onMarkRead, onShowOnChart, onOpenStrategyLab }) {
-  const [tab, setTab] = useState('alerts');
+export default function AlertsCenter({ onClose, events, onMarkRead, onShowOnChart, onOpenStrategyLab, initialTab = 'alerts', symbol, ltp }) {
+  const [tab, setTab] = useState(initialTab);
   const [alerts, setAlerts] = useState(null);
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
@@ -58,15 +63,15 @@ export default function AlertsCenter({ onClose, events, onMarkRead, onShowOnChar
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-300"><Bell size={16} /></div>
             <div>
-              <div className="text-sm font-bold text-white">Strategy alerts</div>
-              <div className="text-[11px] text-slate-400">Scripts that watch the market and fire BUY / SELL on every closed candle</div>
+              <div className="text-sm font-bold text-white">Alerts</div>
+              <div className="text-[11px] text-slate-400">Price alerts, strategy scripts that fire BUY / SELL on every closed candle, and where they reach you</div>
             </div>
           </div>
           <button onClick={onClose} className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-700" aria-label="Close"><X size={16} /></button>
         </div>
 
         <div className="px-5 pt-3 flex gap-2 border-b border-slate-800">
-          {[['alerts', `My alerts${alerts ? ` (${alerts.length})` : ''}`], ['log', `Alert log${events?.length ? ` (${events.length})` : ''}`]].map(([k, l]) => (
+          {[['price', 'Price alerts'], ['alerts', `Strategy alerts${alerts ? ` (${alerts.length})` : ''}`], ['log', `Alert log${events?.length ? ` (${events.length})` : ''}`], ['notify', 'Notifications']].map(([k, l]) => (
             <button key={k} onClick={() => setTab(k)}
               className={`px-3 py-2 text-xs font-semibold border-b-2 -mb-px ${tab === k ? 'border-amber-400 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>{l}</button>
           ))}
@@ -75,6 +80,8 @@ export default function AlertsCenter({ onClose, events, onMarkRead, onShowOnChar
         <div className="flex-1 overflow-y-auto p-4 text-xs">
           {error && <div className="mb-3 text-rose-300 bg-rose-950/40 border border-rose-800/60 rounded-lg p-2.5">{error}</div>}
 
+          {tab === 'price' && <PriceAlertsTab symbol={symbol} ltp={ltp} />}
+          {tab === 'notify' && <NotificationsTab />}
           {tab === 'alerts' && (
             <>
               {!alerts && <div className="flex items-center gap-2 text-slate-400"><Loader2 size={14} className="animate-spin" /> Loading…</div>}
@@ -141,9 +148,10 @@ export default function AlertsCenter({ onClose, events, onMarkRead, onShowOnChar
               {(events || []).map((e) => (
                 <div key={e.id} className="rounded-lg border border-slate-800 bg-dark-900/60 p-2.5">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${ACTION_STYLE[e.action] || ''}`}>{e.action.replace(/_/g, ' ')}</span>
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${ACTION_STYLE[e.action] || ''}`}>{ACTION_LABEL[e.action] || e.action.replace(/_/g, ' ')}</span>
                     <span className="font-mono font-bold text-white">{e.symbol}</span>
                     <span className="font-mono text-slate-200">@ {e.price}</span>
+                    {e.price_alert_id && <span className="text-[10px] text-slate-500">price alert</span>}
                     <span className="text-[10px] text-slate-500 ml-auto">{new Date(e.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</span>
                   </div>
                   <div className="mt-1 text-[11px] text-slate-300">{e.message}</div>

@@ -15,12 +15,17 @@ if "models" in sys.modules:  # engine already bound to the real DB by another te
 _TMP = tempfile.mkdtemp()
 os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(_TMP, 'test.db')}".replace("\\", "/")
 os.environ["DISABLE_NEWS_REFRESH"] = "1"
+os.environ["DISABLE_BROKER"] = "1"
+os.environ["DISABLE_ALERTS"] = "1"
 os.environ.setdefault("SECRET_KEY", "test-secret")
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlmodel import Session  # noqa: E402
 
 import main  # noqa: E402
+import market_clock  # noqa: E402
+market_clock.is_market_open = lambda *a, **k: True      # tests trade "during market hours"
+market_clock.after_mis_cutoff = lambda *a, **k: False
 from market_data import market_data  # noqa: E402
 from models import User, engine  # noqa: E402
 

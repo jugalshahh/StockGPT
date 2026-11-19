@@ -23,7 +23,7 @@ const DEFAULT_WATCHLISTS = [
   }
 ];
 
-export default function Watchlist({
+function Watchlist({
   activeSymbol = 'RELIANCE',
   onSelectSymbol,
   ticks = {},
@@ -523,3 +523,5 @@ export default function Watchlist({
     </div>
   );
 }
+
+export default React.memo(Watchlist);

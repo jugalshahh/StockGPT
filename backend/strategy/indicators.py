@@ -15,7 +15,21 @@ def sma(series, period=20):
 
 
 def ema(series, period=20):
-    return _s(series).ewm(span=int(period), adjust=False, min_periods=int(period)).mean()
+    """EMA exactly as TradingView's ta.ema: seeded with the SMA of the first `period` values, then 2/(n+1) smoothing."""
+    x = _s(series).to_numpy(dtype=float)
+    p = int(period)
+    out = np.full(len(x), np.nan)
+    valid = np.where(~np.isnan(x))[0]
+    if len(valid) >= p:
+        start = valid[0]
+        k = 2.0 / (p + 1)
+        acc = float(np.mean(x[start:start + p]))
+        out[start + p - 1] = acc
+        for i in range(start + p, len(x)):
+            if not np.isnan(x[i]):
+                acc = x[i] * k + acc * (1 - k)
+            out[i] = acc
+    return pd.Series(out, index=_s(series).index)
 
 
 def wma(series, period=20):
@@ -27,8 +41,9 @@ def wma(series, period=20):
 def rsi(series, period=14):
     s = _s(series)
     delta = s.diff()
-    gain = delta.clip(lower=0).ewm(alpha=1 / int(period), adjust=False, min_periods=int(period)).mean()
-    loss = (-delta.clip(upper=0)).ewm(alpha=1 / int(period), adjust=False, min_periods=int(period)).mean()
+    # Wilder RSI as TradingView's ta.rsi: RMA of gains / losses seeded with their SMA
+    gain = rma(delta.clip(lower=0), period)
+    loss = rma(-delta.clip(upper=0), period)
     rs = gain / loss.replace(0, np.nan)
     out = 100 - 100 / (1 + rs)
     return out.fillna(100.0).where(loss.notna())  # all gains → RSI 100
@@ -67,8 +82,26 @@ def true_range(high, low, close):
     return pd.concat([_s(high) - _s(low), (_s(high) - prev).abs(), (_s(low) - prev).abs()], axis=1).max(axis=1)
 
 
+def rma(series, period):
+    """Wilder's moving average exactly as TradingView's ta.rma: seeded with the SMA of the first `period` values."""
+    x = _s(series).to_numpy(dtype=float)
+    p = int(period)
+    out = np.full(len(x), np.nan)
+    valid = np.where(~np.isnan(x))[0]
+    if len(valid) < p:
+        return pd.Series(out, index=_s(series).index)
+    start = valid[0]
+    acc = np.nanmean(x[start:start + p])
+    out[start + p - 1] = acc
+    for i in range(start + p, len(x)):
+        acc = (acc * (p - 1) + (x[i] if not np.isnan(x[i]) else acc)) / p
+        out[i] = acc
+    return pd.Series(out, index=_s(series).index)
+
+
 def atr(high, low, close, period=14):
-    return true_range(high, low, close).ewm(alpha=1 / int(period), adjust=False, min_periods=int(period)).mean()
+    """Average True Range = RMA of true range (TradingView ta.atr)."""
+    return rma(true_range(high, low, close), period)
 
 
 def highest(series, period=20):
@@ -128,9 +161,10 @@ def supertrend(high, low, close, period=10, mult=3.0):
             continue
         fu[i] = upper[i] if (upper[i] < fu[i - 1] or cl[i - 1] > fu[i - 1]) else fu[i - 1]
         fl[i] = lower[i] if (lower[i] > fl[i - 1] or cl[i - 1] < fl[i - 1]) else fl[i - 1]
-        if direction[i - 1] == 1 and cl[i] < fl[i]:
+        # flips are judged against the PREVIOUS bar's bands, exactly like TradingView's built-in Supertrend
+        if direction[i - 1] == 1 and cl[i] < fl[i - 1]:
             direction[i] = -1
-        elif direction[i - 1] == -1 and cl[i] > fu[i]:
+        elif direction[i - 1] == -1 and cl[i] > fu[i - 1]:
             direction[i] = 1
         else:
             direction[i] = direction[i - 1]

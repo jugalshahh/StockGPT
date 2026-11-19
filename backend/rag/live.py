@@ -38,6 +38,11 @@ _POOL = ThreadPoolExecutor(max_workers=12, thread_name_prefix="copilot-live")
 # ------------------------------------------------------------------ intent patterns
 
 RX = {
+    "fundamentals": re.compile(r"\b(p/?e|pe ratio|price to earnings|p/?b|price to book|roe|roce|roa|return on (?:equity|capital)|"
+                               r"fundamentals?|financials|valuation|market cap(?:italisation|italization)?|mcap|debt to equity|"
+                               r"debt/equity|d/e|dividend yield|eps|book value|promoter(?:s)?(?: holding)?|shareholding|"
+                               r"institutional holding|fii holding|operating margin|net margin|profit margin|peg|ev/ebitda|"
+                               r"sales growth|revenue growth|profit growth|cagr)\b", re.I),
     "price": re.compile(r"\b(ltp|price|prices|quote|quotes|trading at|how much is|cmp|current (?:price|level|value)|"
                         r"level of|value of|where is .{1,25} trading|kitna|rate)\b", re.I),
     "market": re.compile(r"\b(market (?:today|now|overview|update|summary|mood|sentiment|breadth|doing|wrap|pulse)|"
@@ -585,6 +590,47 @@ def tool_sizing(query: str, symbol: Optional[str], user) -> List[Doc]:
 
 # ------------------------------------------------------------------ planner
 
+def tool_fundamentals(symbols: List[str]) -> List[Doc]:
+    """Stored fundamentals snapshot (refreshed daily from company filings via Yahoo) for up to 3 stocks."""
+    import fundamentals as fd
+    docs = []
+    for s in symbols[:3]:
+        try:
+            d = fd.get_company(s, with_detail=True)
+        except Exception as e:
+            docs.append(Doc(kind="fundamentals", title=f"Fundamentals: {s}", text=f"{s}: fundamentals unavailable ({e}).",
+                            date=_now_ist(), symbols=(s,), meta={"source": "Fundamentals"}))
+            continue
+        pct = lambda v: "n/a" if v is None else f"{v:.2f}%"  # noqa: E731
+        num = lambda v, d=2: "n/a" if v is None else f"{v:,.{d}f}"  # noqa: E731
+        fin = d.get("financials") or {}
+        parts = [f"{s} ({d.get('name') or _name(s)}), sector {d.get('sector') or 'n/a'}: market cap Rs {num(d.get('market_cap_cr'), 0)} crore, "
+                 f"price Rs {num(d.get('price'))}, P/E {num(d.get('pe'))}, forward P/E {num(d.get('forward_pe'))}, P/B {num(d.get('pb'))}, "
+                 f"PEG {num(d.get('peg'))}, EV/EBITDA {num(d.get('ev_ebitda'))}, EPS (TTM) Rs {num(d.get('eps'))}, book value Rs {num(d.get('book_value'))}, "
+                 f"dividend yield {pct(d.get('dividend_yield'))}, ROE {pct(d.get('roe'))}, ROCE {pct(d.get('roce'))}, ROA {pct(d.get('roa'))}, "
+                 f"net margin {pct(d.get('profit_margin'))}, operating margin {pct(d.get('operating_margin'))}, revenue growth (latest quarter YoY) "
+                 f"{pct(d.get('revenue_growth'))}, earnings growth {pct(d.get('earnings_growth'))}, debt/equity {num(d.get('debt_to_equity'))}, "
+                 f"current ratio {num(d.get('current_ratio'))}, beta {num(d.get('beta'))}, 52-week high/low Rs {num(d.get('high_52w'))} / Rs {num(d.get('low_52w'))}."]
+        sh = d.get("shareholding")
+        if sh:
+            parts.append(f"Shareholding: promoters/insiders {pct(sh.get('promoters'))}, institutions {pct(sh.get('institutions'))}, "
+                         f"public & others {pct(sh.get('public_others'))}.")
+        if fin.get("revenue_cagr") is not None or fin.get("profit_cagr") is not None:
+            parts.append(f"Sales CAGR {pct(fin.get('revenue_cagr'))}, profit CAGR {pct(fin.get('profit_cagr'))} over the annual years reported.")
+        ann = fin.get("annual") or []
+        if ann:
+            last = ann[-1]
+            parts.append(f"Latest year {last['period']}: revenue Rs {num(last.get('revenue'), 0)} cr, operating profit Rs {num(last.get('operating_profit'), 0)} cr, "
+                         f"net profit Rs {num(last.get('net_profit'), 0)} cr, EPS Rs {num(last.get('eps'))}.")
+        q = fin.get("quarterly") or []
+        if q:
+            lq = q[-1]
+            parts.append(f"Latest quarter {lq['period']}: revenue Rs {num(lq.get('revenue'), 0)} cr, net profit Rs {num(lq.get('net_profit'), 0)} cr.")
+        docs.append(Doc(kind="fundamentals", title=f"Fundamentals: {s}", text=" ".join(parts).replace("Rs ", "\u20b9"),
+                        date=_now_ist(), symbols=(s,), meta={"source": d.get("source", "Fundamentals")}))
+    return docs
+
+
 def plan_and_fetch(query: str, rag: Dict[str, Any], session: Optional[Session], user, active_symbol: str,
                    timeframe: str) -> Tuple[List[Doc], Dict[str, Any]]:
     """Decides which live tools the question needs, runs them (in parallel where independent) and returns
@@ -639,6 +685,10 @@ def plan_and_fetch(query: str, rag: Dict[str, Any], session: Optional[Session], 
         tools.append(("top_news", lambda: tool_top_news(query, explicit)))
     if "earnings" in intents or "earnings" in hit:
         tools.append(("earnings", lambda: tool_earnings(query, explicit)))
+    if "fundamentals" in hit:
+        fsyms = [x for x in (others or [active_symbol]) if not is_index(x)][:3]
+        if fsyms:
+            tools.append(("fundamentals", lambda: tool_fundamentals(fsyms)))
     if "sizing" in hit:
         sym = (others or [active_symbol])[0]
         tools.append(("sizing", lambda: tool_sizing(query, None if is_index(sym) else sym, user)))
@@ -674,7 +724,7 @@ def plan_and_fetch(query: str, rag: Dict[str, Any], session: Optional[Session], 
         except Exception as e:
             logger.warning("live tool %s failed: %s", name, e)
 
-    order = ["alerts", "candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot", "status", "market", "movers", "earnings", "screener", "news"]
+    order = ["alerts", "candle", "trade_summary", "backtest", "calc", "trades_report", "portfolio", "quote", "snapshot", "status", "market", "movers", "fundamentals", "earnings", "screener", "news"]
     docs.sort(key=lambda d: order.index(d.kind) if d.kind in order else len(order))
     needs_login = personal and user is None
     return docs, {"tools": used, "about_active": about_active, "other_symbols": others,

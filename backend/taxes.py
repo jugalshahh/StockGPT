@@ -11,14 +11,20 @@ class TradeCharges:
     stamp_duty: float
     gst: float
     total_charges: float
-    net_amount: float  # Amount deducted on buy (turnover + charges) or credited on sell (turnover - charges)
+    net_amount: float
+    dp_charges: float = 0.0  # Amount deducted on buy (turnover + charges) or credited on sell (turnover - charges)
+
+DP_CHARGE = round(13.0 * 1.18, 2)        # ₹15.34 per scrip per sell day (CDSL ₹3.5 + broker ₹9.5, plus GST)
+AUTO_SQUAREOFF_FEE = round(50.0 * 1.18, 2)  # ₹59 per order for broker-initiated MIS square-off
+
 
 def calculate_indian_charges(
     action: Literal["BUY", "SELL"],
     quantity: int,
     price: float,
     product_type: Literal["CNC", "MIS"] = "CNC",
-    flat_brokerage: float = 20.0
+    flat_brokerage: float = 20.0,
+    include_dp: bool = False,
 ) -> TradeCharges:
     """
     Calculates exact Indian equity trading charges modeled after Zerodha's equity charges calculator:
@@ -62,7 +68,9 @@ def calculate_indian_charges(
     # 18% GST applies to Brokerage + Exchange Transaction Charges + SEBI charges
     gst = round((brokerage + exchange_charges + sebi_charges) * 0.18, 2)
     
-    total_charges = round(brokerage + stt + exchange_charges + sebi_charges + stamp_duty + gst, 2)
+    # Depository (DP) charge: ₹13 + 18% GST per scrip when delivery shares leave the demat account (CNC sell)
+    dp_charges = DP_CHARGE if (include_dp and action == "SELL" and product_type == "CNC") else 0.0
+    total_charges = round(brokerage + stt + exchange_charges + sebi_charges + stamp_duty + gst + dp_charges, 2)
     
     if action == "BUY":
         net_amount = round(turnover + total_charges, 2)
@@ -78,5 +86,6 @@ def calculate_indian_charges(
         stamp_duty=stamp_duty,
         gst=gst,
         total_charges=total_charges,
-        net_amount=net_amount
+        net_amount=net_amount,
+        dp_charges=dp_charges,
     )

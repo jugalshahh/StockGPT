@@ -138,6 +138,19 @@ Accessible via top navigation **"News & Screener"**:
 - **UI**: "Create alert" in Strategy Lab (`alerts/CreateAlertModal.jsx`), bell plus `alerts/AlertsCenter.jsx`, toasts via `hooks/useAlertFeed.js` (polls every 10s, which also keeps the free server awake while open), BUY/SELL arrows on the chart (`signalMarkers`).
 - **Render free plan**: the server sleeps when idle, and so do the alerts. Keep a tab open or ping `/api/health` every 10 minutes with an uptime monitor.
 
+### K. Broker realism, F&O, fundamentals, analytics, alerts, replay, mobile - 2026-11-19
+- **Broker clock** (`broker.py`, `market_clock.py`): background thread (3s in market hours, 30s otherwise; `DISABLE_BROKER=1`). Matches LIMIT / SL / SL-M / GTT / bracket legs, runs AMOs at 09:15, squares off MIS from 15:20 with a ₹59 fee (also stale MIS after downtime), cancels unfilled DAY orders after 15:30, expires GTTs after a year, cash-settles expired options, evaluates price alerts and sends Telegram fill notices. No exchange holiday calendar (weekends only).
+- **Orders** (`engine.py`, `routers/account.py`): varieties REGULAR / AMO / GTT, types MARKET / LIMIT / SL / SL-M; a regular order placed while the market is closed becomes an AMO. `PATCH /api/orders/{id}` modifies open orders. Holdings vs positions: CNC bought today is T1 (Positions tab), settled from T+1 (Holdings tab, `GET /api/holdings`). DP charge ₹15.34 on delivery sells. Blocked margin (open buy orders + F&O margin) is reserved from available cash. Order types are plain string columns (no Postgres enum migrations).
+- **Indicators** (`utils/indicators.js`, `strategy/indicators.py`): Supertrend, MACD (own pane), Bollinger, editable periods via the gear (`chart/IndicatorSettings.jsx`, saved in localStorage). Formulas match TradingView (SMA-seeded EMA, RMA ATR/RSI, Supertrend flips judged against the previous bar's bands); chart and server agree.
+- **F&O** (`fno.py`, `options_math.py`, `routers/fno.py`, `components/fno/`): option chain with Black-Scholes prices + Greeks, IV from India VIX (indices) or 30-day realised vol x 1.1 (stocks) with a smile, bid/ask spread, Tuesday expiries, lot sizes in `INDEX_SPECS`. Orders fill at bid/ask with Zerodha option charges; obligation-based SPAN-style margin (hedges reduce it); cash settlement with 0.125% exercise STT. Payoff chart (expiry + T+0), breakevens, max P/L, presets. Premiums are model prices, not an NSE feed. Tables `fno_position`, `fno_trade`.
+- **Fundamentals & screener** (`fundamentals.py`, `routers/fundamentals.py`, `components/fundamentals/ScreenerTerminal.jsx`): table `fundamentals`, one row per stock, refreshed at most daily from Yahoo (`.info`; statements cached in `detail_json`). Background refresh of the Nifty 500 (4 workers, ~3 min; `DISABLE_FUNDAMENTALS=1`). `GET /api/screener?filters={"pe":{"max":25}}&sector=&sort=&order=`, `GET /api/fundamentals/{symbol}` (ratios, ROCE, CAGR, quarterly/annual P&L, balance sheet, cash flow, shareholding). Units: % as percent, money in ₹ crore, D/E as a ratio.
+- **Portfolio analytics** (`analytics.py`, `GET /api/portfolio/analytics`, Analytics tab): XIRR (bisection), daily time-weighted return vs NIFTY 50 (cash rebuilt backwards from today's real balance; `reconstruction_drift` should be 0), max drawdown, volatility, beta, sector split, weighted P/E. `GET /api/leaderboard` ranks registered traders (5-minute cache).
+- **Price alerts & notifications** (`price_alerts.py`, `notify.py`, `routers/notifications.py`, `alerts/PriceAlertsTab.jsx`, `alerts/NotificationsTab.jsx`): crossing up/down, above/below, day-change %; fired alerts become `alert_event` rows (`price_alert_id` set, `alert_id` now nullable) so they share the bell, toasts and browser notifications. Telegram: set `TELEGRAM_BOT_TOKEN`; users link with a one-time `/start <code>` deep link (long polling, no webhook; `DISABLE_TELEGRAM=1`). Strategy signals, price alerts and order fills are sent. Tables `price_alert`, `telegram_link`.
+- **Bar replay** (`components/replay/`): reveals loaded candles one at a time; separate ₹10 lakh practice account (`replayAccount.js`, pure functions), fills at the newest close with charges from `POST /api/charges/estimate`, MIS 5x leverage + shorting + 15:20 square-off, CNC full cash.
+- **Copilot**: streaming replies (`/api/ai/copilot/stream`, SSE), repeat-question cache, "Data used" panel, live `fundamentals` tool, help docs for every feature above.
+- **Speed**: chart/news/watchlist/positions are `React.memo` with stable callbacks; ticks are buffered (250 ms) client-side and batched server-side (`TICKS`).
+- **Phones** (< 768px only, `hooks/useIsMobile.js`, `components/mobile/MobileNav.jsx`, `.hide-on-phone` / `.phone-wrap` in `index.css`): one pane at a time (Chart / Watchlist / Portfolio) plus a Tools sheet. Desktop layout unchanged. PWA: `public/manifest.webmanifest`, icons, `public/sw.js` (registered in production only; never caches `/api`).
+
 ## 4. Permanently Removed Features (DO NOT RE-ADD)
 - **IPO Section**: Removed entirely from both frontend and backend upon explicit user directive. Do not recreate IPO tables, IPO navigation tabs, or IPO endpoints.
 
@@ -166,11 +179,16 @@ cd frontend
 npm run dev
 ```
 
-### Testing Suite (71 tests):
+### Testing Suite (each file in its own process; they use throwaway SQLite DBs):
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m unittest test_account_flow          # own process: uses a throwaway DB
-.venv\Scripts\python.exe -m unittest test_alerts                # own process: synthetic market data
+.venv\Scripts\python.exe -m unittest test_account_flow
+.venv\Scripts\python.exe -m unittest test_alerts
+.venv\Scripts\python.exe -m unittest test_broker
+.venv\Scripts\python.exe -m unittest test_fno
+.venv\Scripts\python.exe -m unittest test_fundamentals
+.venv\Scripts\python.exe -m unittest test_analytics
+.venv\Scripts\python.exe -m unittest test_notifications
 .venv\Scripts\python.exe -m unittest test_copilot_rag test_strategy_engine test_news_intel test_stock_news_finder
 .venv\Scripts\python.exe -m pytest -q test_layer1.py test_layer2.py
 ```
@@ -197,10 +215,12 @@ npm run build
 | **2026-11-17** | Complete | AI Copilot overhaul: fixed production 503 "high demand" errors with model fallback + retry + instant offline analysis; chat memory; richer snapshot; faster replies (thinking budget cap); shared hook + safe Markdown renderer; Stop/Retry/Copy/Clear UX. Fixed undefined `logger` in main.py, slow first news request (background refresh + `.first()` checks), WebSocket connection leak/stale closures, watchlist `₹---` when market closed. Added `/api/health` + server wake-up banner. |
 | **2026-11-17** | Current | 38 Indian indices (search/chart/watch/backtest, never tradable), Copilot local RAG over news, companies, earnings, user trades/journal and help guide with cited sources; first-snapshot prices when market closed; search dropdown no longer pops open on its own. |
 | **2026-11-17** | `435eeb2` | Postgres persistence + token auth (fixes lost logins/trades), lifetime trades, trading journal, Strategy Lab rebuild (rules + sandboxed Python, realistic engine), News v2 (17 parallel sources, accurate classifier, full-market entities), candle/copilot caching, fake-price trading guard, IPO code removed, hooks-order bugs fixed in AuthModal/OrderModal. |
+| **2026-11-19** | Uncommitted | Broker rules (MIS 15:20 square-off, T+1 holdings, DP charge, AMO/GTT/SL-M, modify), TradingView-accurate Supertrend/MACD/Bollinger with settings, F&O paper trading (chain, Greeks, payoff, SPAN-style margin, settlement), fundamentals + Nifty 500 screener, portfolio analytics (XIRR, TWR vs NIFTY, sectors) + leaderboard, price alerts + Telegram, bar replay, copilot streaming/cache/fundamentals, tick batching + memoised panels, phone layout + PWA. |
 
 ---
 
 ## 8. Current State & Where to Resume
+- **Current State (2026-11-19)**: Sections J and K implemented and tested. Optional deployment settings: `TELEGRAM_BOT_TOKEN` (Telegram alerts). Not built yet: multi-chart layouts, a drag-and-drop no-code strategy builder (Strategy Lab's rule mode covers typed rules), exchange holiday calendar, real NSE option-chain feed.
 - **Current State (2026-11-17)**: All features above implemented and tested (47 tests). **Deployment action required:** set `DATABASE_URL` on Render to a persistent Postgres, otherwise accounts are still wiped on restart. Existing users must log in once (old sessions had no token). `TATAMOTORS` replaced by `MARUTI` in default lists (Yahoo no longer serves it).
 - **Previous State**: Simulator is fully turned down when market is closed. When closed, backend does not drift prices or broadcast synthetic ticks, and frontend displays `MARKET CLOSED` with charts completely frozen to authentic closing levels. All 10 unit tests and 7 integration tests pass. Frontend builds cleanly.
 - **Rule for Future Sessions**: Before touching any code, read `PROJECT_FLOW.md`. After making any changes or removing features, log the update in Section 7 of `PROJECT_FLOW.md`.

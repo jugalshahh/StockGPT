@@ -5,7 +5,7 @@ Every route identifies the caller from the Bearer token (never from a username p
 import logging
 import secrets
 from datetime import timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -80,6 +80,16 @@ class PlaceOrderRequest(BaseModel):
     trigger_price: Optional[float] = None
     target_price: Optional[float] = None
     parent_order_id: Optional[int] = None
+    variety: str = "REGULAR"          # REGULAR | AMO | GTT (REGULAR becomes AMO automatically when the market is closed)
+    sl_market: bool = False           # SL-M: market order once the trigger is hit
+
+
+class ModifyOrderRequest(BaseModel):
+    quantity: Optional[int] = None
+    price: Optional[float] = None
+    trigger_price: Optional[float] = None
+    category: Optional[OrderCategory] = None
+    sl_market: Optional[bool] = None
 
 
 class AddWatchlistRequest(BaseModel):
@@ -117,8 +127,8 @@ def _touch(session: Session, user: User):
 
 
 def _purge_user(session: Session, user: User):
-    from models import AlertEvent, StrategyAlert
-    for model in (AlertEvent, StrategyAlert):
+    from models import AlertEvent, FnoPosition, FnoTrade, PriceAlert, StrategyAlert, TelegramLink
+    for model in (AlertEvent, StrategyAlert, PriceAlert, TelegramLink, FnoPosition, FnoTrade):
         for row in session.exec(select(model).where(model.user_id == user.id)).all():
             session.delete(row)
         session.flush()
@@ -291,14 +301,18 @@ def get_portfolio(user: User = Depends(get_current_user), session: Session = Dep
     _touch(session, user)
     positions = session.exec(select(Position).where(Position.user_id == user.id, Position.quantity > 0)).all()
     live_prices: Dict[str, float] = {}
+    prev_closes: Dict[str, float] = {}
     for pos in positions:
         try:
             q = market_data.get_live_quote(pos.symbol)
             if not q.get("price_unavailable"):
                 live_prices[pos.symbol] = q["ltp"]
+                if q.get("prev_close"):
+                    prev_closes[pos.symbol] = q["prev_close"]
         except Exception:
             pass
-    summary = trading_engine.get_portfolio_summary(user_id=user.id, live_prices=live_prices, session=session)
+    summary = trading_engine.get_portfolio_summary(user_id=user.id, live_prices=live_prices, session=session,
+                                                   prev_closes=prev_closes)
     summary["account_cycle"] = user.account_cycle or 1
     summary["capital"] = user.starting_balance  # starting cash + every paper-cash top-up
     return summary
@@ -314,23 +328,102 @@ def place_order(req: PlaceOrderRequest, user: User = Depends(get_current_user),
     if quote.get("price_unavailable"):
         raise HTTPException(status_code=400, detail=f"Live price for {req.symbol.upper()} is unavailable right now "
                                                     f"(the symbol may be delisted or renamed). Order not placed.")
+    ltp = float(quote["ltp"])
     exec_price = req.price
     if exec_price is None or exec_price <= 0 or req.category == OrderCategory.MARKET:
         # Market orders always fill at the real live price, never a client-supplied number
-        exec_price = quote["ltp"]
+        exec_price = ltp
+    if req.category == OrderCategory.SL and req.sl_market:
+        exec_price = req.trigger_price or ltp
+    import market_clock
+    was_open = market_clock.is_market_open()
     try:
         order = trading_engine.place_order(
             user_id=user.id, symbol=req.symbol, quantity=req.quantity, order_type=req.order_type,
             price=exec_price, product_type=req.product_type, category=req.category,
             trigger_price=req.trigger_price, target_price=req.target_price,
-            parent_order_id=req.parent_order_id, session=session,
+            parent_order_id=req.parent_order_id, session=session, ltp=ltp,
+            variety=req.variety, sl_market=req.sl_market,
         )
-        return {"status": "SUCCESS", "message": "Order executed successfully", "order": order}
+        if order.status == OrderStatus.COMPLETED:
+            msg = f"Executed: {order.order_type.value} {order.quantity} {order.symbol} @ ₹{order.executed_price:,.2f}"
+        elif order.variety == "AMO":
+            nxt = market_clock.next_open()
+            msg = ("Market is closed, so this was placed as an After-Market Order (AMO). " if not was_open and req.variety == "REGULAR"
+                   else "AMO placed. ") + f"It executes at the next open ({nxt.strftime('%a %d %b, %H:%M')} IST)."
+        elif order.variety == "GTT":
+            msg = f"GTT active for 1 year: triggers at ₹{order.trigger_price:,.2f}, then places a limit order at ₹{order.price:,.2f}."
+        elif order.category == OrderCategory.SL:
+            msg = (f"Stop-loss {'(SL-M) ' if order.sl_market else ''}order open: triggers at ₹{order.trigger_price:,.2f}"
+                   + ("" if order.sl_market else f", limit ₹{order.price:,.2f}") + ". Valid for today.")
+        else:
+            msg = f"Limit order open at ₹{order.price:,.2f} (market ₹{ltp:,.2f}). It fills when the price reaches your limit; valid for today."
+        return {"status": "SUCCESS", "message": msg, "order": order}
     except OrderExecutionError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.exception("Order placement failed")
         raise HTTPException(status_code=500, detail=f"Server error: {e}")
+
+
+@router.patch("/api/orders/{order_id}")
+def modify_order(order_id: int, req: ModifyOrderRequest, user: User = Depends(get_current_user),
+                 session: Session = Depends(get_session)):
+    """Modify an open order (quantity, limit price, trigger, type) like Kite's 'Modify'."""
+    import market_clock
+    order = session.get(Order, order_id)
+    if not order or order.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.status != OrderStatus.PENDING:
+        raise HTTPException(status_code=400, detail="Only open (pending) orders can be modified.")
+    q = market_data.get_live_quote(order.symbol)
+    ltp = None if q.get("price_unavailable") else float(q["ltp"])
+    if req.quantity is not None:
+        if req.quantity <= 0:
+            raise HTTPException(status_code=400, detail="Quantity must be positive.")
+        if order.order_type == OrderType.SELL and order.parent_order_id is None:
+            held = sum(p.quantity for p in session.exec(select(Position).where(Position.user_id == user.id,
+                                                                               Position.symbol == order.symbol)).all())
+            if req.quantity > held:
+                raise HTTPException(status_code=400, detail=f"You hold only {held} shares of {order.symbol}.")
+        order.quantity = req.quantity
+    if req.category is not None and not order.triggered:
+        order.category = req.category
+    if req.sl_market is not None:
+        order.sl_market = req.sl_market
+    if req.price is not None:
+        if req.price <= 0:
+            raise HTTPException(status_code=400, detail="Price must be positive.")
+        order.price = round(req.price, 2)
+    if req.trigger_price is not None:
+        if order.category == OrderCategory.SL and not order.triggered and ltp is not None:
+            if order.order_type == OrderType.SELL and req.trigger_price >= ltp:
+                raise HTTPException(status_code=400, detail=f"Sell stop-loss trigger must be below ₹{ltp:,.2f}.")
+            if order.order_type == OrderType.BUY and req.trigger_price <= ltp:
+                raise HTTPException(status_code=400, detail=f"Buy stop-loss trigger must be above ₹{ltp:,.2f}.")
+        order.trigger_price = round(req.trigger_price, 2)
+        if order.variety == "GTT" and (order.tag or "").startswith("gtt") and ltp is not None:
+            order.tag = "gtt-up" if order.trigger_price > ltp else "gtt-down"
+    if order.category == OrderCategory.MARKET and order.variety == "REGULAR":
+        raise HTTPException(status_code=400, detail="An open order can't be changed to MARKET here - cancel it and place a market order.")
+    order.updated_at = get_utc_now()
+    session.add(order)
+    session.commit()
+    filled = False
+    if ltp is not None and market_clock.is_market_open() and order.variety != "AMO":
+        filled = trading_engine.process_order(session, order, ltp)   # a modified limit may now be marketable
+    session.refresh(order)
+    return {"status": "SUCCESS", "message": "Order modified" + (" and executed" if filled else ""), "order": order}
+
+
+@router.get("/api/holdings")
+def get_holdings(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    """Delivery holdings (settled T+1) with today's change; T1 shares bought today are flagged."""
+    summary = get_portfolio(user, session)
+    rows = [p for p in summary["positions"] if p["product_type"] == "CNC"]
+    return {"holdings": rows, "invested": round(sum(r["invested_value"] for r in rows), 2),
+            "current": round(sum(r["current_value"] for r in rows), 2),
+            "day_change": round(sum(r["day_change"] or 0 for r in rows), 2)}
 
 
 @router.post("/api/orders/{order_id}/cancel")
@@ -376,6 +469,89 @@ def get_trades(scope: str = Query("all", description="all = lifetime history, cu
         d["is_current_cycle"] = (t.account_cycle or 1) == (user.account_cycle or 1)
         out.append(d)
     return out
+
+
+class ChargesRequest(BaseModel):
+    action: str
+    quantity: int
+    price: float
+    product_type: str = "MIS"
+
+
+@router.post("/api/charges/estimate")
+def estimate_charges(req: ChargesRequest):
+    """Zerodha-style equity charges for one order (used by bar replay and the order ticket)."""
+    from taxes import calculate_indian_charges
+    if req.quantity <= 0 or req.price <= 0 or req.action.upper() not in ("BUY", "SELL") or req.product_type.upper() not in ("CNC", "MIS"):
+        raise HTTPException(status_code=400, detail="action BUY/SELL, product CNC/MIS, positive quantity and price")
+    c = calculate_indian_charges(req.action.upper(), req.quantity, req.price, req.product_type.upper(),
+                                 include_dp=req.action.upper() == "SELL" and req.product_type.upper() == "CNC")
+    return {k: round(getattr(c, k), 2) for k in ("turnover", "brokerage", "stt", "exchange_charges", "sebi_charges",
+                                                  "stamp_duty", "gst", "dp_charges", "total_charges", "net_amount")}
+
+
+_LEADERBOARD = {"at": 0.0, "rows": []}
+
+
+def _compute_leaderboard(session: Session) -> List[Dict]:
+    """Registered traders ranked by return on their own capital (cash + holdings at live prices)."""
+    users = session.exec(select(User).where(User.is_guest == False)).all()  # noqa: E712
+    rows, symbols = [], set()
+    holdings: Dict[int, List[Position]] = {}
+    for u in users:
+        n = len(session.exec(select(Trade.id).where(Trade.user_id == u.id, Trade.account_cycle == (u.account_cycle or 1))).all())
+        if n == 0:
+            continue
+        pos = session.exec(select(Position).where(Position.user_id == u.id, Position.quantity > 0)).all()
+        holdings[u.id] = pos
+        symbols.update(p.symbol for p in pos)
+        rows.append({"user": u, "trades": n})
+    prices = {}
+    for sym in symbols:
+        try:
+            q = market_data.get_live_quote(sym)
+            if not q.get("price_unavailable"):
+                prices[sym] = q["ltp"]
+        except Exception:
+            pass
+    out = []
+    for r in rows:
+        u = r["user"]
+        value = u.balance + sum(p.quantity * prices.get(p.symbol, p.avg_price) for p in holdings[u.id])
+        capital = u.starting_balance or 1.0
+        out.append({"username": u.username, "return_pct": round((value / capital - 1) * 100, 2),
+                    "pnl": round(value - capital, 2), "trades": r["trades"]})
+    out.sort(key=lambda x: -x["return_pct"])
+    for i, r in enumerate(out):
+        r["rank"] = i + 1
+    return out
+
+
+@router.get("/api/leaderboard")
+def leaderboard(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    """Top registered paper traders this account cycle. Cached for 5 minutes."""
+    import time as _t
+    if _t.time() - _LEADERBOARD["at"] > 300:
+        _LEADERBOARD["rows"] = _compute_leaderboard(session)
+        _LEADERBOARD["at"] = _t.time()
+    rows = _LEADERBOARD["rows"]
+    me = next((r for r in rows if r["username"] == user.username), None)
+    return {"top": rows[:20], "me": me, "participants": len(rows),
+            "note": "Registered accounts with at least one trade since their last reset. Return = account value vs capital put in.",
+            "updated_at": _LEADERBOARD["at"]}
+
+
+@router.get("/api/portfolio/analytics")
+def portfolio_analytics(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    """XIRR, time-weighted return vs NIFTY 50, drawdown, volatility, beta and sector split for this account cycle."""
+    import analytics
+    import fno
+    summary = get_portfolio(user, session)
+    try:
+        fno_pos = fno.positions(session, user.id)
+    except Exception:
+        fno_pos = None
+    return analytics.portfolio_analytics(session, user, summary, fno_pos)
 
 
 @router.post("/api/portfolio/reset")

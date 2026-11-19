@@ -106,21 +106,84 @@ export default function useCopilotChat({ symbol, timeframe, candles }) {
 
       try {
         const visible = candlesRef.current;
+        const body = JSON.stringify({
+          symbol,
+          timeframe,
+          query,
+          history,
+          visible_candles: visible && visible.length > 0 ? visible.slice(-120) : null
+        });
+        // Token lets the copilot read this user's own trades, journal and portfolio (works logged-out too)
+        const headers = {
+          'Content-Type': 'application/json',
+          ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {})
+        };
+
+        // 1) Streaming (Server-Sent Events): the answer appears word by word as the model writes it
+        const aiId = nextId();
+        let streamed = false;
+        try {
+          const res = await fetch(`${API_BASE_URL}/api/ai/copilot/stream`, { method: 'POST', headers, body, signal: controller.signal });
+          if (!res.ok || !res.body) throw new Error(`stream HTTP ${res.status}`);
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          let data = {};
+          let text = '';
+          let started = false;
+          const upsert = (patch) => setMessages((m) => {
+            const i = m.findIndex((x) => x.id === aiId);
+            if (i === -1) return [...m, { id: aiId, sender: 'ai', text: '', data: {}, timestamp: nowLabel(), streaming: true, ...patch }];
+            const copy = m.slice();
+            copy[i] = { ...copy[i], ...patch };
+            return copy;
+          });
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let cut;
+            while ((cut = buf.indexOf('\n\n')) !== -1) {
+              const block = buf.slice(0, cut);
+              buf = buf.slice(cut + 2);
+              const evLine = block.split('\n').find((l) => l.startsWith('event: '));
+              const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
+              if (!evLine || !dataLine) continue;
+              const ev = evLine.slice(7).trim();
+              let payload = {};
+              try { payload = JSON.parse(dataLine.slice(6)); } catch { continue; }
+              if (ev === 'meta') { data = { ...data, ...payload }; setLastAnalysis(data); }
+              else if (ev === 'delta') {
+                text += payload.text || '';
+                streamed = true;
+                if (!started) { started = true; setIsLoading(false); }
+                upsert({ text, data });
+              } else if (ev === 'replace') { text = payload.text || text; streamed = true; upsert({ text, data }); }
+              else if (ev === 'done') { data = { ...data, ...payload, answer: text }; upsert({ text, data, streaming: false }); }
+              else if (ev === 'error') throw Object.assign(new Error(payload.detail || 'Copilot error'), { fromServer: true });
+            }
+          }
+          if (!streamed) throw new Error('empty stream');
+          setLastAnalysis(data);
+          return;
+        } catch (streamErr) {
+          if (controller.signal.aborted) throw streamErr;
+          if (streamed || streamErr?.fromServer) {
+            if (streamErr?.fromServer) {
+              setMessages((m) => [...m.filter((x) => x.id !== aiId),
+                { id: nextId(), sender: 'ai', isError: true, text: streamErr.message, retryQuery: query, timestamp: nowLabel() }]);
+            }
+            return;
+          }
+          // fall through to the classic request (e.g. a proxy that buffers or blocks streaming)
+        }
+
+        // 2) Classic JSON request (fallback)
         const response = await fetch(`${API_BASE_URL}/api/ai/copilot`, {
           method: 'POST',
-          // Token lets the copilot read this user's own trades, journal and portfolio (works logged-out too)
-          headers: {
-            'Content-Type': 'application/json',
-            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {})
-          },
+          headers,
           signal: controller.signal,
-          body: JSON.stringify({
-            symbol,
-            timeframe,
-            query,
-            history,
-            visible_candles: visible && visible.length > 0 ? visible.slice(-120) : null
-          })
+          body
         });
 
         let resData = null;

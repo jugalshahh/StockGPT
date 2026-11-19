@@ -188,7 +188,7 @@ def alert_events(after_id: int = Query(0, ge=0), limit: int = Query(50, ge=1, le
     rows = session.exec(q.order_by(AlertEvent.id.desc()).limit(limit)).all()
     unread = len(session.exec(select(AlertEvent.id).where(AlertEvent.user_id == user.id, AlertEvent.read == False)).all())  # noqa: E712
     return {"unread": unread, "events": [
-        {"id": e.id, "alert_id": e.alert_id, "symbol": e.symbol, "interval": e.interval, "action": e.action,
+        {"id": e.id, "alert_id": e.alert_id or None, "price_alert_id": e.price_alert_id, "symbol": e.symbol, "interval": e.interval, "action": e.action,
          "price": e.price, "reason": e.reason, "bar_time": e.bar_time, "message": e.message, "order_id": e.order_id,
          "order_status": e.order_status, "webhook_status": e.webhook_status, "read": e.read,
          "created_at": e.created_at.isoformat()} for e in rows]}

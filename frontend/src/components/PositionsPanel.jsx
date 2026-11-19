@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, lazy, Suspense } from 'react';
 import {
   Briefcase,
+  PieChart,
   Clock,
   FileText,
   ArrowUpRight,
@@ -14,14 +15,19 @@ import {
   TrendingUp,
   TrendingDown,
   Sparkles,
-  BookOpen
+  BookOpen,
+  Landmark,
+  Pencil
 } from 'lucide-react';
+import ModifyOrderModal from './ModifyOrderModal';
 import { apiFetch } from '../api';
 import BottomAICopilotTab from './BottomAICopilotTab';
 import TradeJournalModal from './journal/TradeJournalModal';
 import JournalTab from './journal/JournalTab';
 
-export default function PositionsPanel({
+const PortfolioAnalytics = lazy(() => import('./analytics/PortfolioAnalytics'));
+
+function PositionsPanel({
   positions = [],
   orders = [],
   trades = [],
@@ -33,7 +39,8 @@ export default function PositionsPanel({
   symbol,
   timeframe,
   candles,
-  onHighlightPattern
+  onHighlightPattern,
+  onNotice
 }) {
   const [internalTab, setInternalTab] = useState('positions'); // 'positions', 'orders', 'trades', 'copilot'
   const activeTab = activeTabOverride !== undefined ? activeTabOverride : internalTab;
@@ -47,6 +54,14 @@ export default function PositionsPanel({
   const [tradeScope, setTradeScope] = useState('all'); // all | current
   const visibleTrades = tradeScope === 'current' ? trades.filter((t) => t.is_current_cycle !== false) : trades;
   const [cancellingId, setCancellingId] = useState(null);
+  const [modifying, setModifying] = useState(null);
+  // Kite-style split: Positions = intraday (MIS) + delivery bought today (T1); Holdings = settled delivery (T+1)
+  const dayPositions = positions.filter((p) => p.product_type === 'MIS' || (p.t1_quantity || 0) > 0);
+  const holdings = positions.filter((p) => p.product_type === 'CNC');
+  const holdingsInvested = holdings.reduce((a, p) => a + (p.invested_value || 0), 0);
+  const holdingsCurrent = holdings.reduce((a, p) => a + (p.current_value || 0), 0);
+  const holdingsDay = holdings.reduce((a, p) => a + (p.day_change || 0), 0);
+  const inr = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const handleCancelOrder = async (orderId) => {
     try {
@@ -101,22 +116,33 @@ export default function PositionsPanel({
   return (
     <div className="flex flex-col h-full bg-dark-800 border-t border-slate-800 relative">
       {/* Tab Navigation */}
-      <div className="flex items-center justify-between px-4 border-b border-slate-800 bg-dark-900/60">
-        <div className="flex gap-1">
+      <div className="flex items-center justify-between px-4 max-md:px-1 border-b border-slate-800 bg-dark-900/60">
+        <div className="flex gap-1 max-md:min-w-0 max-md:overflow-x-auto [scrollbar-width:none]">
           <button
             onClick={() => setActiveTab('positions')}
-            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+            className={`shrink-0 whitespace-nowrap py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
               activeTab === 'positions'
                 ? 'border-blue-500 text-blue-400'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
             <Briefcase size={14} />
-            Positions ({positions.length})
+            Positions ({dayPositions.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('holdings')}
+            className={`shrink-0 whitespace-nowrap py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+              activeTab === 'holdings'
+                ? 'border-blue-500 text-blue-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Landmark size={14} />
+            Holdings ({holdings.length})
           </button>
           <button
             onClick={() => setActiveTab('orders')}
-            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+            className={`shrink-0 whitespace-nowrap py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
               activeTab === 'orders'
                 ? 'border-blue-500 text-blue-400'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -127,7 +153,7 @@ export default function PositionsPanel({
           </button>
           <button
             onClick={() => setActiveTab('trades')}
-            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+            className={`shrink-0 whitespace-nowrap py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
               activeTab === 'trades'
                 ? 'border-blue-500 text-blue-400'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -138,7 +164,7 @@ export default function PositionsPanel({
           </button>
           <button
             onClick={() => setActiveTab('journal')}
-            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+            className={`shrink-0 whitespace-nowrap py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
               activeTab === 'journal'
                 ? 'border-amber-500 text-amber-400'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -148,8 +174,19 @@ export default function PositionsPanel({
             Journal
           </button>
           <button
+            onClick={() => setActiveTab('analytics')}
+            className={`shrink-0 whitespace-nowrap py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+              activeTab === 'analytics'
+                ? 'border-emerald-500 text-emerald-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <PieChart size={14} />
+            Analytics
+          </button>
+          <button
             onClick={() => setActiveTab('copilot')}
-            className={`py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+            className={`shrink-0 whitespace-nowrap py-2 px-3 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
               activeTab === 'copilot'
                 ? 'border-indigo-500 text-indigo-400 bg-indigo-500/10'
                 : 'border-transparent text-indigo-400/80 hover:text-indigo-300'
@@ -177,9 +214,9 @@ export default function PositionsPanel({
       <div className="flex-1 overflow-auto p-2">
         {activeTab === 'positions' && (
           <div className="overflow-x-auto">
-            {positions.length === 0 ? (
+            {dayPositions.length === 0 ? (
               <div className="text-center py-8 text-slate-500 text-xs">
-                No open positions. Place a BUY order on any stock to open a position.
+                No open positions today. Intraday (MIS) trades and today's delivery buys show here; settled delivery shares are under Holdings.
               </div>
             ) : (
               <table className="w-full text-left text-xs">
@@ -197,12 +234,20 @@ export default function PositionsPanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 font-mono">
-                  {positions.map((pos) => {
+                  {dayPositions.map((pos) => {
                     const isProfit = pos.unrealized_pnl >= 0;
                     return (
                       <tr key={pos.id} className="hover:bg-slate-800/30">
                         <td className="py-2.5 px-3 font-sans font-bold text-white">{pos.symbol}</td>
-                        <td className="py-2.5 px-3 font-sans text-slate-400">{pos.product_type}</td>
+                        <td className="py-2.5 px-3 font-sans text-slate-400">
+                          {pos.product_type}
+                          {pos.product_type === 'CNC' && pos.t1_quantity > 0 && (
+                            <span className="ml-1.5 text-[9px] px-1 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30" title="Bought today: settles into Holdings on the next trading day (T+1)">T1</span>
+                          )}
+                          {pos.product_type === 'MIS' && (
+                            <span className="ml-1.5 text-[9px] px-1 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30" title="Intraday: auto squared off from 15:20">MIS · sq-off 15:20</span>
+                          )}
+                        </td>
                         <td className="py-2.5 px-3 text-right text-slate-200">{pos.quantity}</td>
                         <td className="py-2.5 px-3 text-right text-slate-300">₹{pos.avg_price.toFixed(2)}</td>
                         <td className="py-2.5 px-3 text-right text-white font-semibold">₹{pos.ltp.toFixed(2)}</td>
@@ -224,6 +269,62 @@ export default function PositionsPanel({
                   })}
                 </tbody>
               </table>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'analytics' && (
+          <Suspense fallback={null}><PortfolioAnalytics /></Suspense>
+        )}
+        {activeTab === 'holdings' && (
+          <div className="overflow-x-auto">
+            {holdings.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 text-xs">No delivery holdings. CNC (delivery) buys appear here from the next trading day (T+1).</div>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-4 px-3 py-2 text-[11px] font-mono text-slate-400">
+                  <span>Invested <b className="text-slate-200">{inr(holdingsInvested)}</b></span>
+                  <span>Current <b className="text-slate-200">{inr(holdingsCurrent)}</b></span>
+                  <span>Total P&L <b className={holdingsCurrent - holdingsInvested >= 0 ? 'text-trade-green' : 'text-trade-red'}>{inr(holdingsCurrent - holdingsInvested)}</b></span>
+                  <span>Day's P&L <b className={holdingsDay >= 0 ? 'text-trade-green' : 'text-trade-red'}>{inr(holdingsDay)}</b></span>
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="text-[11px] uppercase tracking-wider text-slate-400 bg-dark-900/40">
+                    <tr>
+                      <th className="py-2 px-3">Instrument</th>
+                      <th className="py-2 px-3 text-right">Qty</th>
+                      <th className="py-2 px-3 text-right">Avg cost</th>
+                      <th className="py-2 px-3 text-right">LTP</th>
+                      <th className="py-2 px-3 text-right">Cur. value</th>
+                      <th className="py-2 px-3 text-right">P&L</th>
+                      <th className="py-2 px-3 text-right">Day chg</th>
+                      <th className="py-2 px-3 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60 font-mono">
+                    {holdings.map((h) => {
+                      const up = h.unrealized_pnl >= 0;
+                      return (
+                        <tr key={h.id} className="hover:bg-slate-800/30">
+                          <td className="py-2.5 px-3 font-sans font-bold text-white">
+                            {h.symbol}
+                            {h.t1_quantity > 0 && <span className="ml-1.5 text-[9px] px-1 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30" title="Shares bought today settle tomorrow (T+1)">T1: {h.t1_quantity}</span>}
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-slate-200">{h.quantity}</td>
+                          <td className="py-2.5 px-3 text-right text-slate-300">{inr(h.avg_price)}</td>
+                          <td className="py-2.5 px-3 text-right text-white font-semibold">{inr(h.ltp)}</td>
+                          <td className="py-2.5 px-3 text-right text-slate-200">{inr(h.current_value)}</td>
+                          <td className={`py-2.5 px-3 text-right font-bold ${up ? 'text-trade-green' : 'text-trade-red'}`}>{up ? '+' : ''}{inr(h.unrealized_pnl)} ({up ? '+' : ''}{h.pnl_percentage}%)</td>
+                          <td className={`py-2.5 px-3 text-right ${(h.day_change || 0) >= 0 ? 'text-trade-green' : 'text-trade-red'}`}>{h.day_change == null ? '-' : `${h.day_change >= 0 ? '+' : ''}${inr(h.day_change)}`}</td>
+                          <td className="py-2.5 px-3 text-center font-sans">
+                            <button onClick={() => onExitPosition(h)} className="bg-rose-950/70 border border-rose-800/80 text-rose-300 hover:bg-rose-800 hover:text-white px-2 py-0.5 rounded text-[11px] font-semibold transition-colors">Sell</button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </>
             )}
           </div>
         )}
@@ -265,8 +366,12 @@ export default function PositionsPanel({
                       <td className="py-2 px-3 text-white font-sans font-semibold">{o.symbol}</td>
                       <td className="py-2 px-3 font-sans text-slate-400 text-[11px]">
                         <span className="bg-slate-800 px-1.5 py-0.5 rounded font-mono">
-                          {o.category || 'MARKET'}
+                          {o.category === 'SL' && o.sl_market ? 'SL-M' : (o.category || 'MARKET')}{o.triggered ? ' (triggered)' : ''}
                         </span>
+                        {o.variety && o.variety !== 'REGULAR' && (
+                          <span className={`ml-1 px-1.5 py-0.5 rounded font-mono text-[10px] ${o.variety === 'AMO' ? 'bg-violet-500/15 text-violet-300' : 'bg-cyan-500/15 text-cyan-300'}`}>{o.tag?.startsWith('bracket') ? 'BRACKET' : o.variety}</span>
+                        )}
+                        {o.tag === 'auto-square-off' && <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-rose-500/15 text-rose-300">AUTO SQ-OFF</span>}
                       </td>
                       <td className="py-2 px-3 text-right text-slate-200">{o.quantity}</td>
                       <td className="py-2 px-3 text-right text-slate-200">₹{o.executed_price?.toFixed(2) || o.price?.toFixed(2) || 'MKT'}</td>
@@ -281,8 +386,8 @@ export default function PositionsPanel({
                       </td>
                       <td className="py-2 px-3 text-right text-slate-400">₹{o.charges?.toFixed(2)}</td>
                       <td className="py-2 px-3 text-center font-sans">
-                        <span className={`text-[10px] px-2 py-0.5 rounded ${
-                          o.status === 'COMPLETE'
+                        <span title={o.rejection_reason || ''} className={`text-[10px] px-2 py-0.5 rounded ${
+                          o.status === 'COMPLETED' || o.status === 'COMPLETE'
                             ? 'bg-emerald-950 text-emerald-300'
                             : o.status === 'PENDING'
                             ? 'bg-amber-950 text-amber-300'
@@ -293,13 +398,23 @@ export default function PositionsPanel({
                       </td>
                       <td className="py-2 px-3 text-center font-sans">
                         {o.status === 'PENDING' ? (
-                          <button
-                            onClick={() => handleCancelOrder(o.id)}
-                            disabled={cancellingId === o.id}
-                            className="bg-rose-950/80 border border-rose-800 text-rose-300 hover:bg-rose-900 px-2 py-0.5 rounded text-[10px] font-semibold transition-colors"
-                          >
-                            {cancellingId === o.id ? 'Cancelling...' : 'Cancel'}
-                          </button>
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={() => setModifying(o)}
+                              className="bg-blue-950/80 border border-blue-800 text-blue-300 hover:bg-blue-900 px-2 py-0.5 rounded text-[10px] font-semibold transition-colors flex items-center gap-0.5"
+                            >
+                              <Pencil size={10} /> Modify
+                            </button>
+                            <button
+                              onClick={() => handleCancelOrder(o.id)}
+                              disabled={cancellingId === o.id}
+                              className="bg-rose-950/80 border border-rose-800 text-rose-300 hover:bg-rose-900 px-2 py-0.5 rounded text-[10px] font-semibold transition-colors"
+                            >
+                              {cancellingId === o.id ? 'Cancelling...' : 'Cancel'}
+                            </button>
+                          </div>
+                        ) : o.rejection_reason ? (
+                          <span className="text-[10px] text-slate-500 italic truncate inline-block max-w-[180px] align-middle" title={o.rejection_reason}>{o.rejection_reason}</span>
                         ) : (
                           <span className="text-slate-600 text-[11px]">-</span>
                         )}
@@ -606,6 +721,12 @@ export default function PositionsPanel({
           </div>
         </div>
       )}
+      {modifying && (
+        <ModifyOrderModal order={modifying} onClose={() => setModifying(null)}
+          onDone={(msg) => { onOrderCancelled?.(); onNotice?.(msg); }} />
+      )}
     </div>
   );
 }
+
+export default React.memo(PositionsPanel);

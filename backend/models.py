@@ -66,6 +66,14 @@ class Order(SQLModel, table=True):
     rejection_reason: Optional[str] = Field(default=None)
     charges: float = Field(default=0.0)
     timestamp: datetime = Field(default_factory=get_utc_now, index=True)
+    # Broker-style order attributes (plain strings so no DB enum migration is needed)
+    variety: str = Field(default="REGULAR", index=True)   # REGULAR | AMO | GTT
+    sl_market: bool = Field(default=False)                 # SL-M: market order once the trigger is hit
+    triggered: bool = Field(default=False)                 # SL order whose trigger was hit (now a limit order)
+    validity: str = Field(default="DAY")                   # DAY (expires at close) | GTT (1 year)
+    expires_at: Optional[datetime] = Field(default=None)
+    updated_at: Optional[datetime] = Field(default=None)
+    tag: str = Field(default="")                           # e.g. "auto-square-off", "alert", "bracket-sl"
 
     user_id: int = Field(foreign_key="user.id", index=True)
     user: Optional[User] = Relationship(back_populates="orders")
@@ -97,6 +105,7 @@ class Trade(SQLModel, table=True):
     stamp_duty: float
     gst: float
     total_charges: float
+    dp_charges: float = Field(default=0.0)                 # depository charge on delivery sells (included in total_charges)
     realized_pnl: float = Field(default=0.0)
     timestamp: datetime = Field(default_factory=get_utc_now, index=True)
     account_cycle: int = Field(default=1, index=True)
@@ -138,6 +147,44 @@ class CashLedger(SQLModel, table=True):
     created_at: datetime = Field(default_factory=get_utc_now, index=True)
 
 
+class FnoPosition(SQLModel, table=True):
+    """Options position (net quantity in units = lots x lot size; negative = short/written)."""
+    __tablename__ = "fno_position"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    underlying: str = Field(index=True)          # NIFTY | BANKNIFTY | FINNIFTY | <stock symbol>
+    expiry: str = Field(index=True)              # YYYY-MM-DD
+    strike: float
+    opt_type: str                                # CE | PE
+    lot_size: int
+    quantity: int = Field(default=0)             # units, signed
+    avg_price: float = Field(default=0.0)
+    realized_pnl: float = Field(default=0.0)
+    margin: float = Field(default=0.0)           # cash blocked for short options
+    product: str = Field(default="NRML")         # NRML (carry) | MIS (intraday)
+    updated_at: datetime = Field(default_factory=get_utc_now)
+
+
+class FnoTrade(SQLModel, table=True):
+    __tablename__ = "fno_trade"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    underlying: str = Field(index=True)
+    expiry: str
+    strike: float
+    opt_type: str
+    side: str                                    # BUY | SELL | SETTLE
+    quantity: int                                # units (positive)
+    lots: int
+    price: float
+    spot: float = Field(default=0.0)
+    iv: float = Field(default=0.0)
+    charges: float = Field(default=0.0)
+    realized_pnl: float = Field(default=0.0)
+    note: str = Field(default="")
+    timestamp: datetime = Field(default_factory=get_utc_now, index=True)
+
+
 class StrategyAlert(SQLModel, table=True):
     """A strategy script watching one symbol/timeframe. Evaluated on every CLOSED bar with the same engine as the
     backtester; signals become AlertEvents, optional paper orders and an optional webhook call."""
@@ -173,7 +220,8 @@ class AlertEvent(SQLModel, table=True):
     """One fired signal (BUY / SELL / SELL_SHORT / BUY_TO_COVER)."""
     __tablename__ = "alert_event"
     id: Optional[int] = Field(default=None, primary_key=True)
-    alert_id: int = Field(foreign_key="strategy_alert.id", index=True)
+    alert_id: Optional[int] = Field(default=None, foreign_key="strategy_alert.id", index=True)
+    price_alert_id: Optional[int] = Field(default=None, index=True)   # set for simple price alerts
     user_id: int = Field(foreign_key="user.id", index=True)
     symbol: str
     interval: str
@@ -188,6 +236,78 @@ class AlertEvent(SQLModel, table=True):
     read: bool = Field(default=False, index=True)
     created_at: datetime = Field(default_factory=get_utc_now, index=True)
 
+
+class Fundamentals(SQLModel, table=True):
+    """Daily fundamentals snapshot per NSE stock (screener universe + any symbol looked up). Percentages are stored
+    as percent numbers (15.2 = 15.2%), money in rupee crore, debt/equity as a plain ratio."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    symbol: str = Field(index=True, unique=True)
+    name: str = Field(default="")
+    sector: str = Field(default="")
+    industry: str = Field(default="")
+    in_universe: bool = Field(default=False, index=True)    # part of the Nifty 500 screener universe
+    price: Optional[float] = None
+    market_cap_cr: Optional[float] = None
+    pe: Optional[float] = None
+    forward_pe: Optional[float] = None
+    pb: Optional[float] = None
+    peg: Optional[float] = None
+    ev_ebitda: Optional[float] = None
+    eps: Optional[float] = None
+    book_value: Optional[float] = None
+    dividend_yield: Optional[float] = None
+    roe: Optional[float] = None
+    roa: Optional[float] = None
+    roce: Optional[float] = None
+    profit_margin: Optional[float] = None
+    operating_margin: Optional[float] = None
+    revenue_growth: Optional[float] = None
+    earnings_growth: Optional[float] = None
+    debt_to_equity: Optional[float] = None
+    current_ratio: Optional[float] = None
+    beta: Optional[float] = None
+    high_52w: Optional[float] = None
+    low_52w: Optional[float] = None
+    promoter_pct: Optional[float] = None       # insiders / promoter group
+    institution_pct: Optional[float] = None    # FII + DII + mutual funds
+    revenue_cr: Optional[float] = None
+    net_income_cr: Optional[float] = None
+    summary: str = Field(default="")
+    detail_json: str = Field(default="")        # statements + shareholding + profile (filled on first detail view)
+    detail_updated_at: Optional[datetime] = None
+    error: str = Field(default="")
+    updated_at: Optional[datetime] = Field(default=None, index=True)
+
+
+class PriceAlert(SQLModel, table=True):
+    """Simple price alert, checked by the broker clock every few seconds in market hours."""
+    __tablename__ = "price_alert"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    symbol: str = Field(index=True)
+    condition: str = Field(default="crossing_up")   # crossing_up | crossing_down | above | below | change_up | change_down
+    value: float = Field(default=0.0)                # price, or % day change for change_*
+    note: str = Field(default="")
+    repeat: bool = Field(default=False)              # crossing alerts only: fire on every crossing
+    active: bool = Field(default=True, index=True)
+    last_price: Optional[float] = None               # previous observation (crossing detection)
+    trigger_count: int = Field(default=0)
+    triggered_at: Optional[datetime] = None
+    triggered_price: Optional[float] = None
+    created_at: datetime = Field(default_factory=get_utc_now)
+
+
+class TelegramLink(SQLModel, table=True):
+    """Telegram chat that receives a user's alerts. Linked by sending /start <code> to the bot."""
+    __tablename__ = "telegram_link"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True, unique=True)
+    chat_id: Optional[str] = Field(default=None, index=True)
+    tg_username: str = Field(default="")
+    link_code: str = Field(default="", index=True)
+    code_created_at: Optional[datetime] = None
+    linked_at: Optional[datetime] = None
+    notify_orders: bool = Field(default=True)
 
 class StoredCandle(SQLModel, table=True):
     """Intraday candle history kept beyond Yahoo's short window (1m: 7 days, 5m/15m: 60 days).
@@ -594,6 +714,14 @@ def _add_missing_columns():
                     conn.execute(text(stmt))
             except Exception as e:  # pragma: no cover - logged, never fatal
                 print(f"[migration] skipped {table.name}.{column.name}: {e}")
+    if not IS_SQLITE and "alert_event" in existing_tables:
+        cols = {c["name"]: c for c in inspector.get_columns("alert_event")}
+        if cols.get("alert_id", {}).get("nullable") is False:
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text('ALTER TABLE alert_event ALTER COLUMN alert_id DROP NOT NULL'))
+            except Exception as e:  # pragma: no cover
+                print(f"[migration] alert_event.alert_id nullable: {e}")
 
 def create_db_and_tables():
     SQLModel.metadata.create_all(engine)

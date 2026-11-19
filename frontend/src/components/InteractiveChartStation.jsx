@@ -18,303 +18,20 @@ import {
   Undo2,
   Redo2
 } from 'lucide-react';
-import { calculateEMA, calculateVWAP, calculateRSI } from '../utils/indicators';
+import { calculateEMA, calculateRSI, calculateSessionVWAP, calculateBollinger, calculateMACD, calculateSupertrend, padToCandles } from '../utils/indicators';
+
+const DEFAULT_IND = { ema: [9, 21, 50], rsi: 14, bb: { period: 20, mult: 2 }, st: { period: 10, mult: 3 }, macd: { fast: 12, slow: 26, signal: 9 } };
+const loadInd = () => {
+  try { const v = JSON.parse(localStorage.getItem('stockgpt_indicators') || '{}'); return { ...DEFAULT_IND, ...v, ema: v.ema || DEFAULT_IND.ema, bb: { ...DEFAULT_IND.bb, ...v.bb }, st: { ...DEFAULT_IND.st, ...v.st }, macd: { ...DEFAULT_IND.macd, ...v.macd } }; } catch { return DEFAULT_IND; }
+};
 import { useTheme, getTheme, CHART_THEMES } from '../theme';
 
-// ==================== TRADINGVIEW DRAWINGS PRIMITIVE PLUGIN ====================
-// Implements Lightweight Charts v5 ISeriesPrimitive so that shapes are drawn directly
-// into the chart rendering pipeline and automatically follow pan, zoom, scale, and scroll!
-class TradingViewDrawingsPlugin {
-  constructor(getDrawings, getCurrentDrawing, getHoveredOrSelected) {
-    this._getDrawings = getDrawings;
-    this._getCurrentDrawing = getCurrentDrawing;
-    this._getHoveredOrSelected = getHoveredOrSelected;
-    this._paneViews = [new DrawingsPaneView(this)];
-  }
-
-  attached({ chart, series, requestUpdate }) {
-    this._chart = chart;
-    this._series = series;
-    this._requestUpdate = requestUpdate;
-  }
-
-  detached() {
-    this._chart = null;
-    this._series = null;
-    this._requestUpdate = null;
-  }
-
-  updateAllViews() {}
-
-  paneViews() {
-    return this._paneViews;
-  }
-
-  priceAxisViews() {
-    return [];
-  }
-
-  timeAxisViews() {
-    return [];
-  }
-
-  requestUpdate() {
-    this._requestUpdate?.();
-  }
-}
-
-class DrawingsPaneView {
-  constructor(source) {
-    this._source = source;
-  }
-
-  zOrder() {
-    return 'top';
-  }
-
-  renderer() {
-    return new DrawingsRenderer(this._source);
-  }
-}
-
-class DrawingsRenderer {
-  constructor(source) {
-    this._source = source;
-  }
-
-  draw(target) {
-    target.useMediaCoordinateSpace((scope) => {
-      const ctx = scope.context;
-      const chart = this._source._chart;
-      const series = this._source._series;
-      if (!chart || !series) return;
-
-      const timeScale = chart.timeScale();
-      const drawings = this._source._getDrawings() || [];
-      const current = this._source._getCurrentDrawing?.();
-      const { selectedId } = this._source._getHoveredOrSelected?.() || {};
-
-      const allDrawings = [...drawings, ...(current ? [current] : [])];
-      if (!allDrawings.length) return;
-
-      // Helper to convert logical bar index to local canvas X coordinate
-      const logicalToX = (logical) => {
-        if (logical == null) return null;
-        const lFloor = Math.floor(logical);
-        const lCeil = Math.ceil(logical);
-        if (lFloor === lCeil) {
-          return timeScale.logicalToCoordinate(logical);
-        }
-        const x0 = timeScale.logicalToCoordinate(lFloor);
-        const x1 = timeScale.logicalToCoordinate(lCeil);
-        if (x0 != null && x1 != null) {
-          return x0 + (logical - lFloor) * (x1 - x0);
-        }
-        const range = timeScale.getVisibleLogicalRange();
-        if (range && range.to !== range.from) {
-          const rx0 = timeScale.logicalToCoordinate(Math.floor(range.from));
-          const rx1 = timeScale.logicalToCoordinate(Math.floor(range.to));
-          if (rx0 != null && rx1 != null) {
-            const step = (rx1 - rx0) / (range.to - range.from);
-            return rx0 + (logical - range.from) * step;
-          }
-        }
-        return timeScale.logicalToCoordinate(Math.round(logical));
-      };
-
-      // Helper to convert series price to local canvas Y coordinate
-      const priceToY = (price) => {
-        if (price == null) return null;
-        return series.priceToCoordinate(price);
-      };
-
-      const canvasWidth = scope.mediaSize.width;
-
-      allDrawings.forEach((d) => {
-        const x1 = logicalToX(d.l1);
-        const y1 = priceToY(d.p1);
-        const x2 = logicalToX(d.l2);
-        const y2 = priceToY(d.p2);
-
-        if (x1 == null || y1 == null) return;
-        const isSelected = d.id && d.id === selectedId;
-
-        ctx.save();
-
-        if (d.type === 'trendline') {
-          if (x2 == null || y2 == null) {
-            ctx.restore();
-            return;
-          }
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
-          ctx.strokeStyle = isSelected ? '#60a5fa' : '#38bdf8';
-          ctx.lineWidth = isSelected ? 3 : 2;
-          ctx.stroke();
-
-          // Anchor points / Drag handles
-          if (isSelected) {
-            // Enhanced TradingView Handles
-            [
-              [x1, y1],
-              [x2, y2],
-            ].forEach(([hx, hy]) => {
-              ctx.fillStyle = '#2563eb';
-              ctx.beginPath();
-              ctx.arc(hx, hy, 6, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.strokeStyle = '#ffffff';
-              ctx.lineWidth = 2;
-              ctx.stroke();
-            });
-          } else {
-            ctx.fillStyle = '#38bdf8';
-            ctx.beginPath();
-            ctx.arc(x1, y1, 3.5, 0, Math.PI * 2);
-            ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        } else if (d.type === 'ray') {
-          // Horizontal Ray: extends rightwards across the chart
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(canvasWidth, y1);
-          ctx.strokeStyle = isSelected ? '#fbbf24' : '#f59e0b';
-          ctx.lineWidth = isSelected ? 2.5 : 1.5;
-          ctx.setLineDash([5, 5]);
-          ctx.stroke();
-
-          // Anchor point at start
-          if (isSelected) {
-            ctx.fillStyle = '#d97706';
-            ctx.beginPath();
-            ctx.arc(x1, y1, 6, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 2;
-            ctx.stroke();
-          } else {
-            ctx.fillStyle = '#f59e0b';
-            ctx.beginPath();
-            ctx.arc(x1, y1, 4, 0, Math.PI * 2);
-            ctx.fill();
-          }
-
-          // Price Tag label on ray
-          ctx.fillStyle = isSelected ? '#fbbf24' : '#f59e0b';
-          ctx.font = '10px monospace';
-          ctx.fillText(`₹${d.p1?.toFixed(2)}`, x1 + 10, y1 - 4);
-        } else if (d.type === 'rectangle') {
-          if (x2 == null || y2 == null) {
-            ctx.restore();
-            return;
-          }
-          const left = Math.min(x1, x2);
-          const top = Math.min(y1, y2);
-          const width = Math.abs(x2 - x1);
-          const height = Math.abs(y2 - y1);
-
-          ctx.fillStyle = isSelected ? 'rgba(96, 165, 250, 0.22)' : 'rgba(56, 189, 248, 0.12)';
-          ctx.fillRect(left, top, width, height);
-
-          ctx.strokeStyle = isSelected ? '#60a5fa' : '#38bdf8';
-          ctx.lineWidth = isSelected ? 2.5 : 1.5;
-          ctx.strokeRect(left, top, width, height);
-
-          // Corner anchor handles if selected
-          if (isSelected) {
-            [
-              [x1, y1],
-              [x2, y2],
-              [x1, y2],
-              [x2, y1],
-            ].forEach(([cx, cy]) => {
-              ctx.fillStyle = '#2563eb';
-              ctx.beginPath();
-              ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.strokeStyle = '#ffffff';
-              ctx.lineWidth = 1.5;
-              ctx.stroke();
-            });
-          }
-        } else if (d.type === 'fibonacci') {
-          if (x2 == null || y2 == null) {
-            ctx.restore();
-            return;
-          }
-          const startY = y1;
-          const endY = y2;
-          const diffY = endY - startY;
-          const startPrice = d.p1;
-          const endPrice = d.p2;
-          const diffPrice = endPrice - startPrice;
-
-          const levels = [
-            { r: 0.0, label: '0.0%', color: '#94a3b8' },
-            { r: 0.236, label: '23.6%', color: '#f87171' },
-            { r: 0.382, label: '38.2%', color: '#fbbf24' },
-            { r: 0.5, label: '50.0%', color: '#34d399' },
-            { r: 0.618, label: '61.8% (Golden)', color: '#38bdf8' },
-            { r: 0.786, label: '78.6%', color: '#a78bfa' },
-            { r: 1.0, label: '100.0%', color: '#94a3b8' },
-          ];
-
-          const startX = Math.min(x1, x2);
-
-          // Diagonal connection guide
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([2, 4]);
-          ctx.stroke();
-
-          levels.forEach((lvl) => {
-            const y = startY + diffY * lvl.r;
-            const lvlPrice = startPrice + diffPrice * lvl.r;
-
-            ctx.beginPath();
-            ctx.moveTo(Math.max(0, startX - 20), y);
-            ctx.lineTo(canvasWidth, y);
-            ctx.strokeStyle = lvl.color;
-            ctx.lineWidth = lvl.r === 0.618 ? 2 : 1;
-            ctx.setLineDash([4, 4]);
-            ctx.stroke();
-
-            // Label with price
-            ctx.fillStyle = lvl.color;
-            ctx.font = '10px monospace';
-            ctx.fillText(`Fib ${lvl.label} (₹${lvlPrice?.toFixed(2)})`, Math.max(10, startX), y - 4);
-          });
-
-          if (isSelected) {
-            [
-              [x1, y1],
-              [x2, y2],
-            ].forEach(([hx, hy]) => {
-              ctx.fillStyle = '#2563eb';
-              ctx.beginPath();
-              ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.strokeStyle = '#ffffff';
-              ctx.lineWidth = 1.5;
-              ctx.stroke();
-            });
-          }
-        }
-
-        ctx.restore();
-      });
-    });
-  }
-}
+import { TradingViewDrawingsPlugin } from './chart/drawingsPlugin';
+import IndicatorSettings from './chart/IndicatorSettings';
 
 // ==================== MAIN COMPONENT ====================
 
-export default function InteractiveChartStation({
+function InteractiveChartStation({
   symbol = 'RELIANCE',
   candles = [],
   currentTick = null,
@@ -322,6 +39,7 @@ export default function InteractiveChartStation({
   timeframe = '5m',
   highlightRequest = null,
   signalMarkers = null,
+  fitKey = null,
 }) {
   const chartContainerRef = useRef(null);
   const rsiContainerRef = useRef(null);
@@ -366,6 +84,21 @@ export default function InteractiveChartStation({
   const [showVWAP, setShowVWAP] = useState(true);
   const candlesHaveVolume = useMemo(() => (candles || []).some((c) => (c.volume || 0) > 0), [candles]);
   const [showRSI, setShowRSI] = useState(false);
+  const [showBB, setShowBB] = useState(false);
+  const [showST, setShowST] = useState(false);
+  const [showMACD, setShowMACD] = useState(false);
+  const [showIndSettings, setShowIndSettings] = useState(false);
+  const [ind, setInd] = useState(loadInd);
+  useEffect(() => { try { localStorage.setItem('stockgpt_indicators', JSON.stringify(ind)); } catch { /* storage blocked */ } }, [ind]);
+  const bbUpperRef = useRef(null);
+  const bbMidRef = useRef(null);
+  const bbLowerRef = useRef(null);
+  const stSeriesRef = useRef(null);
+  const macdContainerRef = useRef(null);
+  const macdChartRef = useRef(null);
+  const macdLineRef = useRef(null);
+  const macdSignalRef = useRef(null);
+  const macdHistRef = useRef(null);
   const theme = useTheme();
 
   // References to keep plugin renderer synchronized with latest React state
@@ -574,15 +307,15 @@ export default function InteractiveChartStation({
         borderColor: ct.border,
         timeVisible: true,
         secondsVisible: false,
-        tickMarkFormatter: (time, tickMarkType, locale) => {
+        tickMarkFormatter: (time, tickMarkType) => {
+          // TradingView-style axis: year / month / day labels at boundaries, clock time within a day (IST)
           const timestamp = typeof time === 'number' ? time : (time.timestamp || (new Date(time).getTime() / 1000));
           const date = new Date(timestamp * 1000);
-          return date.toLocaleTimeString('en-IN', {
-            timeZone: 'Asia/Kolkata',
-            hour12: false,
-            hour: '2-digit',
-            minute: '2-digit',
-          });
+          const opt = { timeZone: 'Asia/Kolkata' };
+          if (tickMarkType === 0) return date.toLocaleDateString('en-IN', { ...opt, year: 'numeric' });
+          if (tickMarkType === 1) return date.toLocaleDateString('en-IN', { ...opt, month: 'short' });
+          if (tickMarkType === 2) return date.toLocaleDateString('en-IN', { ...opt, day: 'numeric', month: 'short' });
+          return date.toLocaleTimeString('en-IN', { ...opt, hour12: false, hour: '2-digit', minute: '2-digit' });
         },
       },
       localization: {
@@ -634,6 +367,11 @@ export default function InteractiveChartStation({
     const ema21 = chart.addSeries(LineSeries, { color: ct.ema21, lineWidth: 1.5, title: 'EMA 21' });
     const ema50 = chart.addSeries(LineSeries, { color: ct.ema50, lineWidth: 1.5, title: 'EMA 50' });
     const vwap = chart.addSeries(LineSeries, { color: ct.vwap, lineWidth: 2, title: 'VWAP' });
+    const bandOpts = { lineWidth: 1, priceLineVisible: false, lastValueVisible: false, visible: false };
+    const bbU = chart.addSeries(LineSeries, { ...bandOpts, color: '#0ea5e9', title: 'BB upper' });
+    const bbM = chart.addSeries(LineSeries, { ...bandOpts, color: '#0ea5e9', lineStyle: 2, title: 'BB basis' });
+    const bbL = chart.addSeries(LineSeries, { ...bandOpts, color: '#0ea5e9', title: 'BB lower' });
+    const st = chart.addSeries(LineSeries, { lineWidth: 2, priceLineVisible: false, lastValueVisible: true, visible: false, title: 'Supertrend' });
 
     // Attach our TradingView Drawings Plugin directly to the series!
     const plugin = new TradingViewDrawingsPlugin(
@@ -652,6 +390,10 @@ export default function InteractiveChartStation({
     ema21SeriesRef.current = ema21;
     ema50SeriesRef.current = ema50;
     vwapSeriesRef.current = vwap;
+    bbUpperRef.current = bbU;
+    bbMidRef.current = bbM;
+    bbLowerRef.current = bbL;
+    stSeriesRef.current = st;
 
     // Crosshair Move Subscriber: Update Hovered Candle OHLC (TradingView style)
     chart.subscribeCrosshairMove((param) => {
@@ -742,6 +484,16 @@ export default function InteractiveChartStation({
     });
   }, [activeTool, dragHandle]);
 
+  // Keeps a lower pane (RSI / MACD) scrolled and zoomed exactly with the main chart
+  const syncPane = (sub) => {
+    const main = chartRef.current;
+    if (!main) return () => {};
+    const apply = (range) => { if (range) { try { sub.timeScale().setVisibleLogicalRange(range); } catch (e) { /* pane not ready */ } } };
+    main.timeScale().subscribeVisibleLogicalRangeChange(apply);
+    apply(main.timeScale().getVisibleLogicalRange());
+    return () => { try { main.timeScale().unsubscribeVisibleLogicalRangeChange(apply); } catch (e) { /* chart gone */ } };
+  };
+
   // 3. Initialize RSI Chart when toggled
   useEffect(() => {
     if (!showRSI || !rsiContainerRef.current) {
@@ -775,7 +527,7 @@ export default function InteractiveChartStation({
     const rsiSeries = rsiChart.addSeries(LineSeries, {
       color: rt.rsi,
       lineWidth: 2,
-      title: 'RSI 14',
+      title: `RSI ${ind.rsi}`,
     });
 
     // Reference lines
@@ -786,17 +538,46 @@ export default function InteractiveChartStation({
     rsiChartRef.current = rsiChart;
     rsiSeriesRef.current = rsiSeries;
 
-    if (candles.length > 14) {
-      const rsiData = calculateRSI(candles, 14);
-      rsiSeries.setData(rsiData);
-      rsiChart.timeScale().fitContent();
+    if (candles.length > ind.rsi) {
+      rsiSeries.setData(padToCandles(candles, calculateRSI(candles, ind.rsi)));
     }
+    const unsync = syncPane(rsiChart);
 
     return () => {
+      unsync();
       try { rsiChart.remove(); } catch (e) {}
       rsiChartRef.current = null;
     };
   }, [showRSI]);
+
+  // 3a. MACD pane (fast, slow, signal) - time-synced with the main chart like the RSI pane
+  useEffect(() => {
+    if (!showMACD || !macdContainerRef.current) {
+      if (macdChartRef.current) { try { macdChartRef.current.remove(); } catch (e) {} macdChartRef.current = null; }
+      return;
+    }
+    macdContainerRef.current.innerHTML = '';
+    const rt = CHART_THEMES[getTheme()];
+    const mc = createChart(macdContainerRef.current, {
+      layout: { background: { type: ColorType.Solid, color: rt.subBackground }, textColor: rt.text, fontSize: 11 },
+      grid: { vertLines: { color: rt.grid }, horzLines: { color: rt.grid } },
+      timeScale: { visible: false },
+      rightPriceScale: { borderColor: rt.border, scaleMargins: { top: 0.15, bottom: 0.1 } },
+      autoSize: true,
+    });
+    macdHistRef.current = mc.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false });
+    macdLineRef.current = mc.addSeries(LineSeries, { color: '#2962ff', lineWidth: 2, priceLineVisible: false, title: 'MACD' });
+    macdSignalRef.current = mc.addSeries(LineSeries, { color: '#f97316', lineWidth: 1.5, priceLineVisible: false, title: 'Signal' });
+    macdChartRef.current = mc;
+    if (candles.length) {
+      const m = calculateMACD(candles, ind.macd.fast, ind.macd.slow, ind.macd.signal);
+      macdHistRef.current.setData(padToCandles(candles, m.hist));
+      macdLineRef.current.setData(padToCandles(candles, m.macd));
+      macdSignalRef.current.setData(padToCandles(candles, m.signal));
+    }
+    const unsync = syncPane(mc);
+    return () => { unsync(); try { mc.remove(); } catch (e) {} macdChartRef.current = null; };
+  }, [showMACD]);
 
   // 3b. Re-colour charts when the light/dark theme changes
   useEffect(() => {
@@ -820,6 +601,10 @@ export default function InteractiveChartStation({
       layout: { ...base.layout, background: { type: ColorType.Solid, color: ct.subBackground } },
     });
     rsiSeriesRef.current?.applyOptions({ color: ct.rsi });
+    macdChartRef.current?.applyOptions({
+      ...base,
+      layout: { ...base.layout, background: { type: ColorType.Solid, color: ct.subBackground } },
+    });
     pluginRef.current?.requestUpdate?.();
   }, [theme]);
 
@@ -859,29 +644,54 @@ export default function InteractiveChartStation({
     // EMAs
     if (ema9SeriesRef.current) {
       ema9SeriesRef.current.applyOptions({ visible: showEMA9 });
-      if (showEMA9) ema9SeriesRef.current.setData(calculateEMA(uniqueCandles, 9));
+      if (showEMA9) ema9SeriesRef.current.setData(calculateEMA(uniqueCandles, ind.ema[0]));
+      ema9SeriesRef.current.applyOptions({ title: `EMA ${ind.ema[0]}` });
     }
     if (ema21SeriesRef.current) {
       ema21SeriesRef.current.applyOptions({ visible: showEMA21 });
-      if (showEMA21) ema21SeriesRef.current.setData(calculateEMA(uniqueCandles, 21));
+      if (showEMA21) ema21SeriesRef.current.setData(calculateEMA(uniqueCandles, ind.ema[1]));
+      ema21SeriesRef.current.applyOptions({ title: `EMA ${ind.ema[1]}` });
     }
     if (ema50SeriesRef.current) {
       ema50SeriesRef.current.applyOptions({ visible: showEMA50 });
-      if (showEMA50) ema50SeriesRef.current.setData(calculateEMA(uniqueCandles, 50));
+      if (showEMA50) ema50SeriesRef.current.setData(calculateEMA(uniqueCandles, ind.ema[2]));
+      ema50SeriesRef.current.applyOptions({ title: `EMA ${ind.ema[2]}` });
     }
 
     // VWAP
     // Indices (NIFTY 50, SENSEX...) report no volume, so VWAP doesn't exist for them: hide it
-    const hasVolume = uniqueCandles.some((c) => (c.volume || 0) > 0);
+    // Session VWAP is an intraday measure (resets each day) - on daily+ charts it isn't defined, like TradingView
+    const intradayBars = uniqueCandles.length > 1 && uniqueCandles[1].time - uniqueCandles[0].time < 86400;
+    const hasVolume = uniqueCandles.some((c) => (c.volume || 0) > 0) && intradayBars;
     if (vwapSeriesRef.current) {
       vwapSeriesRef.current.applyOptions({ visible: showVWAP && hasVolume });
-      vwapSeriesRef.current.setData(showVWAP && hasVolume ? calculateVWAP(uniqueCandles) : []);
+      vwapSeriesRef.current.setData(showVWAP && hasVolume ? calculateSessionVWAP(uniqueCandles) : []);
+    }
+
+    // Bollinger Bands
+    const bb = showBB ? calculateBollinger(uniqueCandles, ind.bb.period, ind.bb.mult) : { upper: [], middle: [], lower: [] };
+    [[bbUpperRef, bb.upper], [bbMidRef, bb.middle], [bbLowerRef, bb.lower]].forEach(([r, d]) => {
+      if (r.current) { r.current.applyOptions({ visible: showBB }); r.current.setData(d); }
+    });
+
+    // Supertrend (green below price in an uptrend, red above in a downtrend)
+    if (stSeriesRef.current) {
+      stSeriesRef.current.applyOptions({ visible: showST, title: `ST ${ind.st.period},${ind.st.mult}` });
+      stSeriesRef.current.setData(showST ? calculateSupertrend(uniqueCandles, ind.st.period, ind.st.mult).map(({ time, value, color }) => ({ time, value, color })) : []);
     }
 
     // RSI
-    if (showRSI && rsiSeriesRef.current && uniqueCandles.length > 14) {
-      rsiSeriesRef.current.setData(calculateRSI(uniqueCandles, 14));
-      if (rsiChartRef.current) rsiChartRef.current.timeScale().fitContent();
+    if (showRSI && rsiSeriesRef.current && uniqueCandles.length > ind.rsi) {
+      rsiSeriesRef.current.setData(padToCandles(uniqueCandles, calculateRSI(uniqueCandles, ind.rsi)));
+      rsiSeriesRef.current.applyOptions({ title: `RSI ${ind.rsi}` });
+    }
+
+    // MACD
+    if (showMACD && macdLineRef.current) {
+      const m = calculateMACD(uniqueCandles, ind.macd.fast, ind.macd.slow, ind.macd.signal);
+      macdHistRef.current.setData(padToCandles(uniqueCandles, m.hist));
+      macdLineRef.current.setData(padToCandles(uniqueCandles, m.macd));
+      macdSignalRef.current.setData(padToCandles(uniqueCandles, m.signal));
     }
 
     // Auto-center and fit both time scale and price scale when a stock or candles change
@@ -891,7 +701,7 @@ export default function InteractiveChartStation({
       hasFittedRef.current = true;
     }
     pluginRef.current?.requestUpdate();
-  }, [candles, showEMA9, showEMA21, showEMA50, showVWAP, showRSI]);
+  }, [candles, showEMA9, showEMA21, showEMA50, showVWAP, showRSI, showBB, showST, showMACD, ind]);
 
   // Reset fit flag and re-enable price scale autoScale when symbol changes
   useEffect(() => {
@@ -900,7 +710,7 @@ export default function InteractiveChartStation({
       chartRef.current.priceScale('right').applyOptions({ autoScale: true });
       chartRef.current.timeScale().fitContent();
     }
-  }, [symbol]);
+  }, [symbol, fitKey]);
 
   // 5. Live Tick Update & Synthetic Candle Boundary Aggregation
   // 5. Live Tick Update
@@ -1363,7 +1173,7 @@ export default function InteractiveChartStation({
                 showEMA9 ? 'bg-cyan-950/70 border-cyan-500 text-cyan-300' : 'bg-dark-800 border-slate-700 text-slate-500 hover:text-slate-300'
               }`}
             >
-              EMA 9
+              EMA {ind.ema[0]}
             </button>
 
             {/* EMA 21 */}
@@ -1373,7 +1183,7 @@ export default function InteractiveChartStation({
                 showEMA21 ? 'bg-amber-950/70 border-amber-500 text-amber-300' : 'bg-dark-800 border-slate-700 text-slate-500 hover:text-slate-300'
               }`}
             >
-              EMA 21
+              EMA {ind.ema[1]}
             </button>
 
             {/* EMA 50 */}
@@ -1383,7 +1193,7 @@ export default function InteractiveChartStation({
                 showEMA50 ? 'bg-fuchsia-950/70 border-fuchsia-500 text-fuchsia-300' : 'bg-dark-800 border-slate-700 text-slate-500 hover:text-slate-300'
               }`}
             >
-              EMA 50
+              EMA {ind.ema[2]}
             </button>
 
             {/* VWAP */}
@@ -1405,8 +1215,25 @@ export default function InteractiveChartStation({
                 showRSI ? 'bg-purple-950/70 border-purple-500 text-purple-300' : 'bg-dark-800 border-slate-700 text-slate-500 hover:text-slate-300'
               }`}
             >
-              RSI (14)
+              RSI ({ind.rsi})
             </button>
+
+            {[
+              ['ST', `Supertrend (${ind.st.period}, ${ind.st.mult})`, showST, setShowST, 'bg-emerald-950/70 border-emerald-500 text-emerald-300'],
+              ['BB', `Bollinger (${ind.bb.period}, ${ind.bb.mult})`, showBB, setShowBB, 'bg-sky-950/70 border-sky-500 text-sky-300'],
+              ['MACD', `MACD (${ind.macd.fast}, ${ind.macd.slow}, ${ind.macd.signal})`, showMACD, setShowMACD, 'bg-indigo-950/70 border-indigo-500 text-indigo-300'],
+            ].map(([k, title, on, set, cls]) => (
+              <button key={k} onClick={() => set(!on)} title={title}
+                className={`px-2 py-0.5 rounded text-[11px] font-mono font-medium transition-colors border ${on ? cls : 'bg-dark-800 border-slate-700 text-slate-500 hover:text-slate-300'}`}>
+                {k === 'ST' ? `ST ${ind.st.period},${ind.st.mult}` : k === 'BB' ? `BB ${ind.bb.period},${ind.bb.mult}` : `MACD`}
+              </button>
+            ))}
+
+            <div className="relative">
+              <button onClick={() => setShowIndSettings((v) => !v)} title="Indicator settings"
+                className={`px-1.5 py-0.5 rounded text-[11px] border ${showIndSettings ? 'border-blue-500 text-blue-300' : 'border-slate-700 text-slate-400 hover:text-white'}`}>⚙</button>
+              {showIndSettings && <IndicatorSettings ind={ind} setInd={setInd} defaults={DEFAULT_IND} />}
+            </div>
           </div>
 
           {/* Right Status Indicator / Hover Info */}
@@ -1463,12 +1290,25 @@ export default function InteractiveChartStation({
         {showRSI && (
           <div className="h-28 border-t border-slate-800 bg-dark-900/90 relative shrink-0">
             <div className="absolute top-1 left-3 text-[10px] font-mono text-purple-400 font-semibold z-10">
-              RSI (14) — 70 Overbought / 30 Oversold
+              RSI ({ind.rsi}) — 70 Overbought / 30 Oversold
             </div>
             <div ref={rsiContainerRef} className="w-full h-full" />
+          </div>
+        )}
+
+        {/* MACD Sub-Panel */}
+        {showMACD && (
+          <div className="h-28 border-t border-slate-800 bg-dark-900/90 relative shrink-0">
+            <div className="absolute top-1 left-3 text-[10px] font-mono text-indigo-400 font-semibold z-10">
+              MACD ({ind.macd.fast}, {ind.macd.slow}, {ind.macd.signal}) — <span className="text-[#2962ff]">MACD</span> · <span className="text-orange-400">Signal</span> · histogram
+            </div>
+            <div ref={macdContainerRef} className="w-full h-full" />
           </div>
         )}
       </div>
     </div>
   );
 }
+
+// Memoised: re-renders only when its own props change, not on every app-wide state update
+export default React.memo(InteractiveChartStation);

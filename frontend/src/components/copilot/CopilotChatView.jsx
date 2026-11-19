@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, Square, Copy, Check, RotateCcw, Zap, Target, AlertTriangle, Sparkles, BookOpen, ExternalLink } from 'lucide-react';
+import { Send, Square, Copy, Check, RotateCcw, Zap, Target, AlertTriangle, Sparkles, BookOpen, ExternalLink, Database } from 'lucide-react';
 import CopilotMarkdown from './CopilotMarkdown';
 import { buildQuickPrompts } from '../../hooks/useCopilotChat';
 
@@ -31,6 +31,29 @@ function SourceBadge({ data }) {
     return <span className="text-[9px] font-mono text-indigo-300/80 bg-indigo-500/10 border border-indigo-500/20 px-1.5 rounded">{name}</span>;
   }
   return <span className="text-[9px] font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/25 px-1.5 rounded" title="AI model was unavailable — this answer was built directly from chart indicators and the local knowledge base">⚡ Instant answer</span>;
+}
+
+function DataUsed({ rows }) {
+  const [open, setOpen] = useState(false);
+  if (!rows?.length) return null;
+  return (
+    <div className="mt-2 pt-2 border-t border-slate-700/60">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+        className="text-[10px] uppercase font-mono tracking-wider text-slate-400 hover:text-slate-200 flex items-center gap-1 font-semibold">
+        <Database size={11} /> Data used ({rows.length}) <span className="normal-case font-normal text-slate-500 ml-1">{open ? 'hide' : 'show the numbers'}</span>
+      </button>
+      {open && (
+        <dl className="mt-1.5 grid grid-cols-[auto,1fr] gap-x-3 gap-y-0.5 text-[11px]">
+          {rows.map(([k, v]) => (
+            <React.Fragment key={k}>
+              <dt className="text-slate-500 whitespace-nowrap">{k}</dt>
+              <dd className="text-slate-200 font-mono break-words">{v}</dd>
+            </React.Fragment>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
 }
 
 function VerifyBadge({ v }) {
@@ -84,13 +107,14 @@ const KIND_LABEL = {
   strategy: 'Strategy', stats: 'Your stats',
   quote: 'Live price', snapshot: 'Technicals', market: 'Market', movers: 'Movers', status: 'Market status',
   screener: 'Screener', trades_report: 'Trade report', portfolio: 'Portfolio', calc: 'Calculator',
-  candle: 'Candle data', trade_summary: 'Trade review', backtest: 'Backtest', alerts: 'Alerts'
+  candle: 'Candle data', trade_summary: 'Trade review', backtest: 'Backtest', alerts: 'Alerts', fundamentals: 'Fundamentals'
 };
 const LIVE_STYLE = 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10';
 const KIND_STYLE = {
   quote: LIVE_STYLE, snapshot: LIVE_STYLE, market: LIVE_STYLE, movers: LIVE_STYLE, status: LIVE_STYLE, candle: LIVE_STYLE,
   backtest: 'text-violet-300 border-violet-500/30 bg-violet-500/10',
   screener: 'text-sky-300 border-sky-500/30 bg-sky-500/10',
+  fundamentals: 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10',
   calc: 'text-violet-300 border-violet-500/30 bg-violet-500/10',
   news: 'text-sky-300 border-sky-500/30 bg-sky-500/10',
   earnings: 'text-amber-300 border-amber-500/30 bg-amber-500/10',
@@ -222,6 +246,7 @@ export default function CopilotChatView({ chat, symbol, timeframe, onHighlightPa
                 }`}
               >
                 {isUser ? msg.text : <CopilotMarkdown text={msg.text} />}
+                {msg.streaming && <span className="inline-block w-1.5 h-3.5 align-middle bg-blue-400 animate-pulse ml-0.5" aria-hidden="true" />}
 
                 {msg.isError && (
                   <button
@@ -235,7 +260,8 @@ export default function CopilotChatView({ chat, symbol, timeframe, onHighlightPa
                 )}
 
                 {!isUser && <PatternButtons patterns={msg.data?.patterns} onHighlightPattern={onHighlightPattern} />}
-                {!isUser && <SourceList sources={msg.data?.sources} />}
+                {!isUser && !msg.streaming && <SourceList sources={msg.data?.sources} />}
+                {!isUser && !msg.streaming && <DataUsed rows={msg.data?.data_used} />}
 
                 <div className={`flex items-center gap-1.5 mt-1 text-[9px] font-mono ${isUser ? 'justify-end text-blue-200' : 'text-slate-500'}`}>
                   {!isUser && <SourceBadge data={msg.data} />}

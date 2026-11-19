@@ -13,11 +13,15 @@ export default function OrderModal({
   initialQuantity = 10,
   userPositions = [],
   onOrderPlaced,
+  marketOpen = true,
+  misCutoffPassed = false,
 }) {
 
   const [orderType, setOrderType] = useState(defaultAction); // BUY or SELL
   const [productType, setProductType] = useState(initialProductType); // CNC or MIS
-  const [orderCategory, setOrderCategory] = useState('MARKET'); // MARKET or LIMIT
+  const [orderCategory, setOrderCategory] = useState('MARKET'); // MARKET | LIMIT | SL | SL-M
+  const [variety, setVariety] = useState('REGULAR');             // REGULAR | AMO | GTT
+  const [triggerPrice, setTriggerPrice] = useState('');
   const [quantity, setQuantity] = useState(initialQuantity);
   const [limitPrice, setLimitPrice] = useState(currentPrice);
   const [enableStoploss, setEnableStoploss] = useState(false);
@@ -52,6 +56,9 @@ export default function OrderModal({
       setProductType(initialProductType);
       setQuantity(initialQuantity);
       setLimitPrice(currentPrice);
+      setTriggerPrice('');
+      setVariety(marketOpen ? 'REGULAR' : 'AMO');
+      setOrderCategory('MARKET');
       setErrorMsg('');
       userEditedSlRef.current = false;
       userEditedTgtRef.current = false;
@@ -71,7 +78,22 @@ export default function OrderModal({
     }
   };
 
-  const execPrice = orderCategory === 'MARKET' ? currentPrice : Number(limitPrice);
+  const isGtt = variety === 'GTT';
+  const needsTrigger = isGtt || orderCategory === 'SL' || orderCategory === 'SL-M';
+  const usesLimit = isGtt || orderCategory === 'LIMIT' || orderCategory === 'SL';
+  const execPrice = usesLimit ? Number(limitPrice) : (orderCategory === 'SL-M' ? Number(triggerPrice) || currentPrice : currentPrice);
+  const showBracket = orderType === 'BUY' && !isGtt && (orderCategory === 'MARKET' || orderCategory === 'LIMIT');
+  const fmt = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const explain = (() => {
+    const t = Number(triggerPrice);
+    const l = Number(limitPrice);
+    if (isGtt) return `GTT: stays active up to 1 year. When ${symbol} ${t > currentPrice ? 'rises to' : 'falls to'} ${fmt(t)}, a limit ${orderType.toLowerCase()} at ${fmt(l)} is placed.`;
+    const amo = variety === 'AMO' ? ' It is queued as an After-Market Order and runs at the next open (09:15 IST).' : '';
+    if (orderCategory === 'MARKET') return `Fills immediately at the market price (about ${fmt(currentPrice)}).${amo}`;
+    if (orderCategory === 'LIMIT') return `${orderType === 'BUY' ? 'Buys' : 'Sells'} only at ${fmt(l)} or better. ${(orderType === 'BUY' ? currentPrice <= l : currentPrice >= l) ? 'The market is already there, so it fills now.' : 'It waits until the price reaches your limit; unfilled day orders expire at 15:30.'}${amo}`;
+    if (orderCategory === 'SL') return `Stop-limit: when the price ${orderType === 'SELL' ? 'falls to' : 'rises to'} ${fmt(t)}, a limit order at ${fmt(l)} is placed (it may not fill if the price gaps past it).`;
+    return `Stop-market (SL-M): when the price ${orderType === 'SELL' ? 'falls to' : 'rises to'} ${fmt(t)}, it sells at market - guaranteed exit, price not guaranteed.`;
+  })();
   const turnover = Math.round(quantity * execPrice * 100) / 100;
 
   // Indian tax and charges calculation preview
@@ -115,8 +137,12 @@ export default function OrderModal({
       setErrorMsg('Quantity must be greater than zero.');
       return;
     }
-    if (orderType === 'BUY' && estimatedCharges.totalAmount > cashBalance) {
+    if (orderType === 'BUY' && !isGtt && estimatedCharges.totalAmount > cashBalance) {
       setErrorMsg(`Insufficient virtual cash: Required ₹${estimatedCharges.totalAmount.toLocaleString('en-IN')}, Available ₹${cashBalance.toLocaleString('en-IN')}`);
+      return;
+    }
+    if (needsTrigger && !(Number(triggerPrice) > 0)) {
+      setErrorMsg('Enter a trigger price.');
       return;
     }
 
@@ -126,21 +152,19 @@ export default function OrderModal({
         symbol,
         quantity: Number(quantity),
         order_type: orderType,
-        price: orderCategory === 'MARKET' ? null : Number(limitPrice),
-        product_type: productType,
-        category: orderCategory,
+        price: usesLimit ? Number(limitPrice) : null,
+        product_type: isGtt ? 'CNC' : productType,
+        category: isGtt ? 'LIMIT' : (orderCategory === 'SL-M' ? 'SL' : orderCategory),
+        sl_market: orderCategory === 'SL-M',
+        variety,
       };
-
-      if (enableStoploss && stoplossPrice) {
-        payload.trigger_price = Number(stoplossPrice);
-      }
-      if (enableTarget && targetPrice) {
-        payload.target_price = Number(targetPrice);
-      }
+      if (needsTrigger) payload.trigger_price = Number(triggerPrice);
+      if (showBracket && enableStoploss && stoplossPrice) payload.trigger_price = Number(stoplossPrice);
+      if (showBracket && enableTarget && targetPrice) payload.target_price = Number(targetPrice);
 
       const data = await apiFetch('/api/orders', { method: 'POST', body: payload });
 
-      onOrderPlaced(data.order);
+      onOrderPlaced(data.order, data.message);
       onClose();
     } catch (err) {
       setErrorMsg(err.message);
@@ -247,6 +271,25 @@ export default function OrderModal({
             </div>
           )}
 
+          {/* Variety: Regular / AMO / GTT */}
+          <div>
+            <div className="grid grid-cols-3 bg-dark-900 p-1 rounded-lg border border-slate-700">
+              {[['REGULAR', 'Regular'], ['AMO', 'AMO'], ['GTT', 'GTT']].map(([v, l]) => (
+                <button key={v} type="button" onClick={() => { setVariety(v); if (v === 'GTT') { setProductType('CNC'); setOrderCategory('LIMIT'); if (!triggerPrice) setTriggerPrice((Math.round(currentPrice * (orderType === 'BUY' ? 0.97 : 1.05) * 20) / 20).toFixed(2)); } if (v === 'AMO' && (orderCategory === 'SL' || orderCategory === 'SL-M')) setOrderCategory('MARKET'); }}
+                  className={`py-1 text-xs rounded font-medium ${variety === v ? 'bg-slate-700 text-white' : 'text-slate-400'}`}
+                  title={v === 'AMO' ? 'After-market order: queued while the market is closed, runs at 09:15' : v === 'GTT' ? 'Good-till-triggered: waits up to 1 year for a trigger price' : 'Regular day order'}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            {!marketOpen && variety === 'REGULAR' && (
+              <p className="mt-1 text-[10px] text-amber-300">Market is closed - this will be placed as an After-Market Order (AMO) and run at 09:15.</p>
+            )}
+            {productType === 'MIS' && misCutoffPassed && orderType === 'BUY' && (
+              <p className="mt-1 text-[10px] text-rose-300">After 15:20 new intraday (MIS) positions are blocked and open ones are squared off.</p>
+            )}
+          </div>
+
           {/* Product Type & Order Category Tabs */}
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -263,8 +306,9 @@ export default function OrderModal({
                 </button>
                 <button
                   type="button"
+                  disabled={isGtt}
                   onClick={() => setProductType('MIS')}
-                  className={`py-1 text-xs rounded font-medium ${
+                  className={`py-1 text-xs rounded font-medium disabled:opacity-40 ${
                     productType === 'MIS' ? 'bg-slate-700 text-white' : 'text-slate-400'
                   }`}
                 >
@@ -275,25 +319,17 @@ export default function OrderModal({
 
             <div>
               <label className="text-xs text-slate-400 block mb-1.5 font-medium">Order Type</label>
-              <div className="grid grid-cols-2 bg-dark-900 p-1 rounded-lg border border-slate-700">
-                <button
-                  type="button"
-                  onClick={() => setOrderCategory('MARKET')}
-                  className={`py-1 text-xs rounded font-medium ${
-                    orderCategory === 'MARKET' ? 'bg-slate-700 text-white' : 'text-slate-400'
-                  }`}
-                >
-                  Market
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOrderCategory('LIMIT')}
-                  className={`py-1 text-xs rounded font-medium ${
-                    orderCategory === 'LIMIT' ? 'bg-slate-700 text-white' : 'text-slate-400'
-                  }`}
-                >
-                  Limit
-                </button>
+              <div className="grid grid-cols-4 bg-dark-900 p-1 rounded-lg border border-slate-700">
+                {['MARKET', 'LIMIT', 'SL', 'SL-M'].map((c) => {
+                  const off = isGtt ? c !== 'LIMIT' : (variety === 'AMO' && (c === 'SL' || c === 'SL-M'));
+                  return (
+                    <button key={c} type="button" disabled={off} onClick={() => { if (orderCategory === 'MARKET' && c !== 'MARKET') setLimitPrice(currentPrice); setOrderCategory(c); }}
+                      className={`py-1 text-[10px] rounded font-medium disabled:opacity-30 ${orderCategory === c ? 'bg-slate-700 text-white' : 'text-slate-400'}`}
+                      title={{ MARKET: 'Market', LIMIT: 'Limit', SL: 'Stop-loss limit', 'SL-M': 'Stop-loss market' }[c]}>
+                      {c === 'MARKET' ? 'Mkt' : c === 'LIMIT' ? 'Limit' : c}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -325,23 +361,36 @@ export default function OrderModal({
 
             <div>
               <label className="text-xs text-slate-400 block mb-1.5 font-medium">
-                Price (₹) {orderCategory === 'MARKET' && <span className="text-slate-500 font-normal">(At Market)</span>}
+                {usesLimit ? 'Limit price (₹)' : 'Price (₹)'} {!usesLimit && <span className="text-slate-500 font-normal">(At Market)</span>}
               </label>
               <input
                 type="number"
                 step="0.05"
-                disabled={orderCategory === 'MARKET'}
-                value={orderCategory === 'MARKET' ? currentPrice.toFixed(2) : limitPrice}
+                disabled={!usesLimit}
+                value={!usesLimit ? currentPrice.toFixed(2) : limitPrice}
                 onChange={(e) => setLimitPrice(parseFloat(e.target.value) || currentPrice)}
                 className={`w-full bg-dark-900 border border-slate-700 rounded-lg px-3 py-2 font-mono text-sm focus:outline-none focus:border-blue-500 ${
-                  orderCategory === 'MARKET' ? 'text-slate-500 bg-slate-900/50 cursor-not-allowed' : 'text-white'
+                  !usesLimit ? 'text-slate-500 bg-slate-900/50 cursor-not-allowed' : 'text-white'
                 }`}
               />
             </div>
           </div>
 
+          {needsTrigger && (
+            <div>
+              <label className="text-xs text-slate-400 block mb-1.5 font-medium">Trigger price (₹)</label>
+              <input type="number" step="0.05" value={triggerPrice} onChange={(e) => setTriggerPrice(e.target.value)}
+                placeholder={orderType === 'SELL' && !isGtt ? `below ${currentPrice.toFixed(2)}` : `e.g. ${currentPrice.toFixed(2)}`}
+                className="w-full bg-dark-900 border border-amber-600/60 rounded-lg px-3 py-2 text-white font-mono text-sm focus:outline-none focus:border-amber-500" />
+            </div>
+          )}
+
+          <p className="text-[11px] leading-relaxed text-slate-300 bg-blue-950/30 border border-blue-800/40 rounded-lg px-3 py-2">
+            <Info size={12} className="inline mr-1 -mt-0.5 text-blue-400" />{explain}
+          </p>
+
           {/* Zerodha-Style Stoploss & Target (GTT / Protection) */}
-          <div className="bg-dark-900/90 border border-slate-700/80 rounded-lg p-3 space-y-3">
+          {showBracket && <div className="bg-dark-900/90 border border-slate-700/80 rounded-lg p-3 space-y-3">
             <div className="flex items-center justify-between text-xs border-b border-slate-800 pb-2">
               <span className="font-semibold text-slate-300 flex items-center gap-1.5">
                 <ShieldAlert size={14} className="text-amber-400" />
@@ -437,7 +486,7 @@ export default function OrderModal({
                 )}
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Indian Charges & Tax Preview Breakdown */}
           <div className="bg-dark-900/70 border border-slate-800 rounded-lg p-3 text-xs space-y-1.5">
@@ -457,6 +506,12 @@ export default function OrderModal({
               <span>Exchange & Stamp Duty:</span>
               <span className="font-mono text-white">₹{(estimatedCharges.exchangeCharges + estimatedCharges.stampDuty).toFixed(2)}</span>
             </div>
+            {orderType === 'SELL' && productType === 'CNC' && (
+              <div className="flex justify-between text-slate-500 text-[10px]">
+                <span>DP charge (settled holdings, once per stock per day):</span>
+                <span className="font-mono">₹15.34</span>
+              </div>
+            )}
             <div className="border-t border-slate-800 pt-1.5 flex justify-between font-semibold">
               <span className="text-slate-300">Total {orderType === 'BUY' ? 'Payable' : 'Receivable'}:</span>
               <span className={`font-mono text-sm ${orderType === 'BUY' ? 'text-emerald-400' : 'text-blue-400'}`}>
@@ -475,7 +530,7 @@ export default function OrderModal({
                 : 'bg-trade-red hover:bg-rose-600 text-white shadow-rose-950/60'
             } ${loading ? 'opacity-50 cursor-not-allowed' : ''}`}
           >
-            {loading ? 'EXECUTING ORDER...' : `${orderType} ${quantity} ${symbol} @ ₹${execPrice.toFixed(2)}`}
+            {loading ? 'PLACING ORDER...' : `${isGtt ? 'CREATE GTT · ' : variety === 'AMO' ? 'PLACE AMO · ' : ''}${orderType} ${quantity} ${symbol}${orderCategory === 'MARKET' && !isGtt ? ' @ MARKET' : ` @ ₹${(execPrice || 0).toFixed(2)}`}`}
           </button>
         </form>
       </div>

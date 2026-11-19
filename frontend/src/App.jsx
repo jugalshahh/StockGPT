@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense, lazy } from 'react';
 import {
   Wallet,
   TrendingUp,
@@ -8,6 +8,9 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Layers,
+  Filter,
+  BellPlus,
+  History,
   Activity,
   ReceiptText,
   User as UserIcon,
@@ -22,6 +25,8 @@ import {
 import AddFundsModal from './components/AddFundsModal';
 import AlertsCenter from './components/alerts/AlertsCenter';
 import useAlertFeed from './hooks/useAlertFeed';
+import useIsMobile from './hooks/useIsMobile';
+import MobileNav from './components/mobile/MobileNav';
 import InteractiveChartStation from './components/InteractiveChartStation';
 import Watchlist from './components/Watchlist';
 import OrderModal from './components/OrderModal';
@@ -38,6 +43,9 @@ import { useTheme, toggleTheme } from './theme';
 
 // Lazy-load modal/drawer components to reduce initial bundle footprint
 const StrategyLab = lazy(() => import('./components/StrategyLab'));
+const FnoTerminal = lazy(() => import('./components/fno/FnoTerminal'));
+const ScreenerTerminal = lazy(() => import('./components/fundamentals/ScreenerTerminal'));
+const ReplayBar = lazy(() => import('./components/replay/ReplayBar'));
 const AICopilotDrawer = lazy(() => import('./components/AICopilotDrawer'));
 const NewsScreenerStation = lazy(() => import('./components/NewsScreenerStation'));
 
@@ -188,7 +196,7 @@ export default function App() {
   }, []);
 
   // Strategy alerts: feed (toasts + bell), manager modal and chart signal markers
-  const [isAlertsOpen, setIsAlertsOpen] = useState(false);
+  const [isAlertsOpen, setIsAlertsOpen] = useState(false); // false | 'alerts' | 'price' | 'log' | 'notify'
   const [signalMarkers, setSignalMarkers] = useState(null);
   const refreshAfterAlertOrderRef = useRef(null);
   const alertFeed = useAlertFeed(currentUser, () => refreshAfterAlertOrderRef.current?.());
@@ -200,6 +208,31 @@ export default function App() {
   };
 
   // Modal State
+  const [isFnoOpen, setIsFnoOpen] = useState(false);
+  const [screenerFor, setScreenerFor] = useState(null); // null closed, '' screener, 'SYM' company page
+  // Bar replay: snapshot of the loaded candles, revealed up to idx (phase 'select' = choosing the start)
+  const isMobile = useIsMobile();
+  const [mobileView, setMobileView] = useState('chart'); // phones only: chart | watchlist | positions
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const cbMobileSelect = useCallback((sym) => { setActiveSymbol(sym); setMobileView('chart'); }, []);
+  const [replay, setReplay] = useState(null);
+  const startReplay = useCallback(() => {
+    if (!candles || candles.length < 60) return;
+    const full = [...candles].sort((a, b) => a.time - b.time);
+    setReplay({ full, idx: Math.floor(full.length * 0.6), phase: 'select', key: Date.now() });
+  }, [candles]);
+  useEffect(() => { setReplay(null); }, [activeSymbol, timeframe]);
+  const replayCandles = useMemo(() => (replay ? replay.full.slice(0, replay.idx + 1) : null), [replay]);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.altKey && (e.key === 'a' || e.key === 'A') && !/INPUT|TEXTAREA|SELECT/.test(e.target?.tagName || '')) {
+        e.preventDefault();
+        setIsAlertsOpen('price');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [isAddFundsOpen, setIsAddFundsOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalAction, setModalAction] = useState('BUY');
@@ -358,6 +391,34 @@ export default function App() {
     fetchTrades();
   };
 
+  // Tick batching: incoming quotes are buffered and applied together on a 250 ms cadence
+  const tickBufferRef = useRef({});
+  const tickFlushTimerRef = useRef(null);
+  const scheduleTickFlush = () => {
+    if (tickFlushTimerRef.current) return;
+    tickFlushTimerRef.current = setTimeout(() => {
+      tickFlushTimerRef.current = null;
+      const buf = tickBufferRef.current;
+      tickBufferRef.current = {};
+      const syms = Object.keys(buf);
+      if (!syms.length) return;
+      // When the market is closed keep prices frozen, but accept the first snapshot of a newly opened symbol
+      const closed = marketStatusRef.current && marketStatusRef.current.is_open === false;
+      setTicks((prev) => {
+        let next = null;
+        for (const sym of syms) {
+          if (closed && prev[sym]) continue;
+          const t = buf[sym];
+          const p = prev[sym];
+          if (p && p.ltp === t.ltp && p.change === t.change && p.volume === t.volume) continue;  // nothing changed
+          if (!next) next = { ...prev };
+          next[sym] = t;
+        }
+        return next || prev;
+      });
+    }, 250);
+  };
+
   useEffect(() => {
     let ws;
     let disposed = false;
@@ -384,15 +445,11 @@ export default function App() {
               is_open: payload.data.is_open,
               status: payload.data.status,
             }));
-          } else if (payload.type === 'TICK' && payload.data) {
-            // When the market is closed, keep prices frozen - but still accept the first snapshot of a symbol,
-            // otherwise a freshly opened stock/index (not in the watchlist) would show a placeholder price
-            const tick = payload.data;
-            const closed = marketStatusRef.current && marketStatusRef.current.is_open === false;
-            setTicks((prev) => {
-              if (closed && prev[tick.symbol]) return prev;
-              return { ...prev, [tick.symbol]: tick };
-            });
+          } else if ((payload.type === 'TICK' || payload.type === 'TICKS') && payload.data) {
+            // Buffer ticks and flush at most ~4x/second: one React update for many symbols instead of one per tick
+            const list = payload.type === 'TICKS' ? payload.data : [payload.data];
+            list.forEach((t) => { if (t && t.symbol) tickBufferRef.current[t.symbol] = t; });
+            scheduleTickFlush();
           } else if (payload.type === 'ORDERS_TRIGGERED') {
             // A bracket Stoploss or Target price was hit in the market and auto-executed!
             refreshTradingRef.current?.();
@@ -449,6 +506,8 @@ export default function App() {
     return (portfolio.positions || []).map((pos) => {
       const liveTick = ticks[pos.symbol];
       const liveLtp = liveTick ? liveTick.ltp : pos.ltp;
+      const prevClose = pos.prev_close || liveTick?.prev_close;
+      const dayChange = prevClose ? Math.round((liveLtp - prevClose) * pos.quantity * 100) / 100 : pos.day_change;
       const currentValue = liveLtp * pos.quantity;
       const unrealizedPnl = currentValue - pos.invested_value;
       const pnlPercentage = pos.invested_value > 0
@@ -457,6 +516,7 @@ export default function App() {
 
       return {
         ...pos,
+        day_change: dayChange,
         ltp: liveLtp,
         current_value: currentValue,
         unrealized_pnl: unrealizedPnl,
@@ -508,10 +568,17 @@ export default function App() {
     }
   };
 
-  const handleOrderPlaced = () => {
+  const [notice, setNotice] = useState(null);
+  const showNotice = (msg) => {
+    if (!msg) return;
+    setNotice({ msg, id: Date.now() });
+    setTimeout(() => setNotice((n) => (n && Date.now() - n.id >= 6500 ? null : n)), 7000);
+  };
+  const handleOrderPlaced = (order, message) => {
     fetchPortfolio();
     fetchOrders();
     fetchTrades();
+    showNotice(message);
   };
 
   const handleResetPortfolio = async () => {
@@ -533,6 +600,25 @@ export default function App() {
 
   const isProfit = livePortfolio.total_pnl >= 0;
 
+  // Stable callbacks (identity never changes) so memoised panels skip re-rendering on every price tick
+  const latestRef = useRef({});
+  latestRef.current = { fetchOrders, fetchPortfolio, fetchTrades, showNotice };
+  const cbHighlight = useCallback((pattern) => setHighlightRequest({ pattern, timestamp: Date.now() }), []);
+  const cbOrderChanged = useCallback(() => { latestRef.current.fetchOrders(); latestRef.current.fetchPortfolio(); }, []);
+  const cbJournalSaved = useCallback(() => latestRef.current.fetchTrades(), []);
+  const cbNotice = useCallback((m) => latestRef.current.showNotice(m), []);
+  const cbTabChange = useCallback((tab) => setBottomActiveTab(tab), []);
+  const cbSelectSymbol = useCallback((sym) => setActiveSymbol(sym), []);
+  const cbCloseNews = useCallback(() => setIsNewsScreenerOpen(false), []);
+  const cbOpenArticle = useCallback((article) => setSelectedNewsArticle(article), []);
+  const cbExitPosition = useCallback((pos) => {
+    setActiveSymbol(pos.symbol);
+    setModalAction('SELL');
+    setModalProductType(pos.product_type);
+    setModalQuantity(pos.quantity);
+    setIsModalOpen(true);
+  }, []);
+
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-dark-900 select-none">
@@ -547,7 +633,7 @@ export default function App() {
           fetchCandles(activeSymbol, timeframe);
         }}
       />
-      <header className="h-14 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+      <header className="phone-header h-14 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-black text-white text-base shadow-lg shadow-blue-900/50">
@@ -555,11 +641,11 @@ export default function App() {
             </div>
             <div>
               <span className="font-bold text-sm tracking-tight text-white">STOCKGPT</span>
-              <span className="text-[10px] text-blue-400 font-mono ml-1.5 uppercase font-semibold">NSE Paper Trading</span>
+              <span className="hide-on-phone text-[10px] text-blue-400 font-mono ml-1.5 uppercase font-semibold">NSE Paper Trading</span>
             </div>
           </div>
 
-          <div className="h-5 w-px bg-slate-800" />
+          <div className="hide-on-phone h-5 w-px bg-slate-800" />
 
           {/* Market Status & Live IST Time Indicator */}
           <div className="flex items-center gap-2">
@@ -573,7 +659,7 @@ export default function App() {
             }`}>
               {marketStatus.is_open ? 'NSE OPEN' : 'MARKET CLOSED'}
             </span>
-            <div className="flex items-center gap-1.5 bg-dark-900 border border-slate-700/80 px-2 py-0.5 rounded text-[11px] font-mono text-cyan-300">
+            <div className="hide-on-phone flex items-center gap-1.5 bg-dark-900 border border-slate-700/80 px-2 py-0.5 rounded text-[11px] font-mono text-cyan-300">
               <Clock size={12} className="text-cyan-400" />
               <span>{liveIstTime || marketStatus.ist_time || 'IST'}</span>
             </div>
@@ -676,7 +762,7 @@ export default function App() {
             </button>
             <button
               onClick={() => setIsAICopilotOpen((prev) => !prev)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+              className={`hide-on-phone flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                 isAICopilotOpen
                   ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/50 shadow-sm ring-1 ring-indigo-500/40 font-semibold'
                   : 'bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-indigo-500/40'
@@ -688,8 +774,26 @@ export default function App() {
             </button>
 
             <button
+              onClick={() => setIsFnoOpen(true)}
+              className="hide-on-phone flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-violet-500/40 rounded-lg text-xs font-medium transition-all"
+              title="F&O: option chain, Greeks, strategy payoff and options paper trading"
+            >
+              <Layers size={13} className="text-violet-400" />
+              <span className="font-sans">F&amp;O</span>
+            </button>
+
+            <button
+              onClick={() => setScreenerFor('')}
+              className="hide-on-phone flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-emerald-500/40 rounded-lg text-xs font-medium transition-all"
+              title="Fundamentals and stock screener: P/E, ROE, ROCE, financials, shareholding"
+            >
+              <Filter size={13} className="text-emerald-400" />
+              <span className="hidden lg:inline font-sans">Screener</span>
+            </button>
+
+            <button
               onClick={() => setIsStrategyLabOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-sky-500/40 rounded-lg text-xs font-medium transition-all"
+              className="hide-on-phone flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-sky-500/40 rounded-lg text-xs font-medium transition-all"
               title="Open Strategy Backtesting Lab"
             >
               <Activity size={13} className="text-sky-400" />
@@ -698,7 +802,7 @@ export default function App() {
 
             <button
               onClick={() => setIsNewsScreenerOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-cyan-500/40 rounded-lg text-xs font-medium transition-all relative group"
+              className="hide-on-phone flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-cyan-500/40 rounded-lg text-xs font-medium transition-all relative group"
               title="Open Real-Time Financial News, Global Macro & Corporate Watch"
             >
               <Newspaper size={13} className="text-cyan-400" />
@@ -765,15 +869,15 @@ export default function App() {
       {/* Top Critical Breaking News Marquee */}
       <CriticalNewsMarquee
         onSelectNews={(article) => setSelectedNewsArticle(article)}
-        onSelectSymbol={(sym) => setActiveSymbol(sym)}
+        onSelectSymbol={cbSelectSymbol}
       />
 
       {/* Main Workspace */}
       <div className="flex-1 flex overflow-hidden">
         {/* Left / Center Trading Station */}
-        <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+        <div className={`flex-1 flex flex-col overflow-hidden min-w-0 ${isMobile && mobileView === 'watchlist' ? 'hidden' : ''}`}>
           {/* Active Stock Details & Controls Header */}
-          <div className="h-12 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+          <div className={`phone-wrap h-12 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0 ${isMobile && mobileView === 'positions' ? 'hidden' : ''}`}>
             <div className="flex items-center gap-4">
               {/* Quick Symbol Switcher with Autocomplete */}
               <div className="w-52">
@@ -804,6 +908,12 @@ export default function App() {
                 }`}>
                   {activeTick.change >= 0 ? '+' : ''}{activeTick.change?.toFixed(2)} ({activeTick.change >= 0 ? '+' : ''}{activeTick.change_percent?.toFixed(2)}%)
                 </span>
+                {currentUser && (
+                  <button onClick={() => setIsAlertsOpen('price')} title="Add price alert (Alt+A)" aria-label="Add price alert"
+                    className="p-1 rounded text-slate-500 hover:text-amber-300 hover:bg-slate-800 transition-colors">
+                    <BellPlus size={14} />
+                  </button>
+                )}
               </div>
 
               {/* Day High / Low / Open */}
@@ -830,6 +940,15 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <button
+                onClick={() => (replay ? setReplay(null) : startReplay())}
+                disabled={!replay && (!candles || candles.length < 60)}
+                title="Bar replay: hide the future, step through past candles and practice trading"
+                className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-medium transition-colors disabled:opacity-40 ${replay ? 'border-sky-500/60 bg-sky-600/20 text-sky-300' : 'border-slate-700 bg-dark-900 text-slate-300 hover:text-white hover:border-sky-500/40'}`}
+              >
+                <History size={13} className="text-sky-400" />
+                <span className="hidden xl:inline">Replay</span>
+              </button>
 
               {/* Quick Trade Triggers */}
               <div className="flex gap-2" title={isActiveIndex ? `${activeSymbol} is an index — it can't be bought or sold. Trade its constituent stocks instead.` : undefined}>
@@ -871,17 +990,24 @@ export default function App() {
           </div>
 
           {/* Interactive Dynamic Chart Station */}
-          <div className="flex-1 w-full bg-dark-800 relative min-h-[200px] overflow-hidden">
+          <div className={`flex-1 w-full bg-dark-800 relative min-h-[200px] overflow-hidden ${isMobile && mobileView === 'positions' ? 'hidden' : ''}`}>
             <InteractiveChartStation
               symbol={activeSymbol}
-              candles={candles}
-              currentTick={activeTick}
-              isMarketOpen={marketStatus.is_open}
+              candles={replayCandles || candles}
+              currentTick={replay ? null : activeTick}
+              isMarketOpen={replay ? false : marketStatus.is_open}
+              fitKey={replay?.key ?? null}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
               highlightRequest={highlightRequest}
               signalMarkers={signalMarkers}
             />
+
+            {replay && (
+              <Suspense fallback={null}>
+                <ReplayBar replay={replay} setReplay={setReplay} timeframe={timeframe} symbol={activeSymbol} />
+              </Suspense>
+            )}
 
             {/* Strategy signals overlay chip */}
             {signalMarkers && signalMarkers.symbol === activeSymbol && (
@@ -920,7 +1046,7 @@ export default function App() {
           {/* Horizontal Drag Resize Bar between Chart & Positions (TradingView-style) */}
           <div
             onMouseDown={handleStartResizeHeight}
-            className="h-1.5 bg-slate-800/80 hover:bg-blue-500 cursor-row-resize shrink-0 transition-colors flex items-center justify-center group"
+            className="hide-on-phone h-1.5 bg-slate-800/80 hover:bg-blue-500 cursor-row-resize shrink-0 transition-colors flex items-center justify-center group"
             title="Drag to resize Chart and Positions"
           >
             <div className="w-10 h-0.5 bg-slate-600 group-hover:bg-white rounded-full transition-colors" />
@@ -928,33 +1054,23 @@ export default function App() {
 
           {/* Bottom Positions & Orders Panel with dynamic height */}
           <div
-            style={{ height: `${bottomPanelHeight}px` }}
-            className="shrink-0 overflow-hidden"
+            style={isMobile ? undefined : { height: `${bottomPanelHeight}px` }}
+            className={isMobile ? (mobileView === 'positions' ? 'flex-1 min-h-0 overflow-hidden' : 'hidden') : 'shrink-0 overflow-hidden'}
           >
             <PositionsPanel
               positions={livePositions}
               orders={orders}
               trades={trades}
               activeTabOverride={bottomActiveTab}
-              onTabChange={(tab) => setBottomActiveTab(tab)}
+              onTabChange={cbTabChange}
               symbol={activeSymbol}
               timeframe={timeframe}
               candles={candles}
-              onHighlightPattern={(pattern) => {
-                setHighlightRequest({ pattern, timestamp: Date.now() });
-              }}
-              onOrderCancelled={() => {
-                fetchOrders();
-                fetchPortfolio();
-              }}
-              onJournalSaved={fetchTrades}
-              onExitPosition={(pos) => {
-                setActiveSymbol(pos.symbol);
-                setModalAction('SELL');
-                setModalProductType(pos.product_type);
-                setModalQuantity(pos.quantity);
-                setIsModalOpen(true);
-              }}
+              onHighlightPattern={cbHighlight}
+              onOrderCancelled={cbOrderChanged}
+              onJournalSaved={cbJournalSaved}
+              onNotice={cbNotice}
+              onExitPosition={cbExitPosition}
             />
           </div>
         </div>
@@ -962,7 +1078,7 @@ export default function App() {
         {/* Vertical Drag Resize Bar between Trading Station & Watchlist (TradingView-style) */}
         <div
           onMouseDown={handleStartResizeWidth}
-          className="w-1.5 bg-slate-800/80 hover:bg-blue-500 cursor-col-resize shrink-0 transition-colors flex items-center justify-center group"
+          className="hide-on-phone w-1.5 bg-slate-800/80 hover:bg-blue-500 cursor-col-resize shrink-0 transition-colors flex items-center justify-center group"
           title="Drag left/right to resize Watchlist"
         >
           <div className="h-10 w-0.5 bg-slate-600 group-hover:bg-white rounded-full transition-colors" />
@@ -970,17 +1086,36 @@ export default function App() {
 
         {/* Right Watchlist Sidebar (Dynamic Width, shifted to Right like TradingView) */}
         <div
-          style={{ width: `${watchlistWidth}px` }}
-          className="shrink-0 h-full border-l border-slate-800 bg-dark-800 overflow-hidden"
+          style={isMobile ? undefined : { width: `${watchlistWidth}px` }}
+          className={isMobile ? (mobileView === 'watchlist' ? 'flex-1 w-full h-full bg-dark-800 overflow-hidden' : 'hidden') : 'shrink-0 h-full border-l border-slate-800 bg-dark-800 overflow-hidden'}
         >
           <Watchlist
             activeSymbol={activeSymbol}
-            onSelectSymbol={setActiveSymbol}
+            onSelectSymbol={isMobile ? cbMobileSelect : setActiveSymbol}
             ticks={ticks}
             backendWatchlist={watchlist}
           />
         </div>
       </div>
+
+      {isMobile && (
+        <MobileNav
+          view={mobileView}
+          setView={setMobileView}
+          menuOpen={mobileMenu}
+          setMenuOpen={setMobileMenu}
+          positionsCount={livePositions.length}
+          actions={{
+            copilot: () => setIsAICopilotOpen(true),
+            fno: () => setIsFnoOpen(true),
+            screener: () => setScreenerFor(''),
+            strategy: () => setIsStrategyLabOpen(true),
+            alerts: () => setIsAlertsOpen('price'),
+            news: () => setIsNewsScreenerOpen(true),
+            analytics: () => { setMobileView('positions'); cbTabChange('analytics'); },
+          }}
+        />
+      )}
 
       {/* Order Execution Modal */}
       <OrderModal
@@ -988,7 +1123,9 @@ export default function App() {
         onClose={() => setIsModalOpen(false)}
         symbol={activeSymbol}
         currentPrice={activeTick.ltp || 1000}
-        cashBalance={portfolio.cash_balance}
+        cashBalance={portfolio.available_cash ?? portfolio.cash_balance}
+        marketOpen={marketStatus.is_open !== false}
+        misCutoffPassed={!!portfolio.mis_cutoff_passed}
         defaultAction={modalAction}
         initialProductType={modalProductType}
         initialQuantity={modalQuantity}
@@ -1027,9 +1164,35 @@ export default function App() {
         </Suspense>
       )}
 
+      {/* F&O options terminal */}
+      {isFnoOpen && (
+        <Suspense fallback={null}>
+          <FnoTerminal
+            onClose={() => setIsFnoOpen(false)}
+            isLoggedIn={!!currentUser}
+            marketOpen={marketStatus.is_open !== false}
+            onTraded={() => { fetchPortfolio(); }}
+          />
+        </Suspense>
+      )}
+
+      {/* Fundamentals + screener */}
+      {screenerFor !== null && (
+        <Suspense fallback={null}>
+          <ScreenerTerminal
+            initialSymbol={screenerFor || undefined}
+            onClose={() => setScreenerFor(null)}
+            onOpenChart={(sym) => { setActiveSymbol(sym); setScreenerFor(null); }}
+          />
+        </Suspense>
+      )}
+
       {/* Strategy alerts manager + log */}
       {isAlertsOpen && (
         <AlertsCenter
+          initialTab={typeof isAlertsOpen === 'string' ? isAlertsOpen : 'alerts'}
+          symbol={activeSymbol}
+          ltp={activeTick?.ltp}
           onClose={() => setIsAlertsOpen(false)}
           events={alertFeed.events}
           onMarkRead={alertFeed.markRead}
@@ -1038,15 +1201,24 @@ export default function App() {
         />
       )}
 
+      {/* Order / broker confirmation */}
+      {notice && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] max-w-md w-[calc(100vw-2rem)] bg-dark-800 border border-blue-500/50 text-slate-100 text-xs rounded-xl shadow-2xl px-4 py-3 flex items-start gap-2" role="status">
+          <span className="text-blue-400 font-bold">✓</span>
+          <span className="flex-1 leading-relaxed">{notice.msg}</span>
+          <button onClick={() => setNotice(null)} className="text-slate-400 hover:text-white" aria-label="Dismiss">✕</button>
+        </div>
+      )}
+
       {/* Live alert toasts */}
       <div className="fixed bottom-4 right-4 z-[80] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none" aria-live="assertive">
         {alertFeed.toasts.map((t) => {
-          const up = t.action === 'BUY' || t.action === 'BUY_TO_COVER';
+          const up = t.action === 'BUY' || t.action === 'BUY_TO_COVER' || t.action === 'CROSS_UP';
           return (
             <div key={t.id} className={`pointer-events-auto rounded-xl border p-3 shadow-2xl backdrop-blur-md ${up ? 'bg-emerald-950/95 border-emerald-500/60' : 'bg-rose-950/95 border-rose-500/60'}`}>
               <div className="flex items-center gap-2">
                 <Bell size={13} className={up ? 'text-emerald-300' : 'text-rose-300'} />
-                <span className={`text-xs font-black ${up ? 'text-emerald-200' : 'text-rose-200'}`}>{t.action.replace(/_/g, ' ')} {t.symbol}</span>
+                <span className={`text-xs font-black ${up ? 'text-emerald-200' : 'text-rose-200'}`}>{t.price_alert_id ? 'PRICE ALERT' : t.action.replace(/_/g, ' ')} {t.symbol}</span>
                 <span className="text-xs font-mono text-white">@ {t.price}</span>
                 <button onClick={() => alertFeed.dismiss(t.id)} className="ml-auto text-slate-400 hover:text-white text-xs" aria-label="Dismiss">✕</button>
               </div>
@@ -1063,9 +1235,9 @@ export default function App() {
         <Suspense fallback={null}>
           <NewsScreenerStation
             isOpen={isNewsScreenerOpen}
-            onClose={() => setIsNewsScreenerOpen(false)}
-            onSelectSymbol={(sym) => setActiveSymbol(sym)}
-            onOpenArticleDetail={(article) => setSelectedNewsArticle(article)}
+            onClose={cbCloseNews}
+            onSelectSymbol={cbSelectSymbol}
+            onOpenArticleDetail={cbOpenArticle}
           />
         </Suspense>
       )}
@@ -1074,7 +1246,7 @@ export default function App() {
       <NewsDetailModal
         article={selectedNewsArticle}
         onClose={() => setSelectedNewsArticle(null)}
-        onSelectSymbol={(sym) => setActiveSymbol(sym)}
+        onSelectSymbol={cbSelectSymbol}
       />
     </div>
   );

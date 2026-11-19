@@ -20,6 +20,9 @@ from models import engine, create_db_and_tables, describe_database, storage_is_t
 from routers.account import router as account_router, cleanup_stale_guests
 from routers.strategy import router as strategy_router
 from routers.alerts import router as alerts_router
+from routers.fno import router as fno_router
+from routers.fundamentals import router as fundamentals_router
+from routers.notifications import router as notifications_router
 from market_data import market_data
 from streamer import stream_manager
 from news_service import news_service
@@ -45,6 +48,9 @@ app.add_middleware(
 app.include_router(account_router)
 app.include_router(strategy_router)
 app.include_router(alerts_router)
+app.include_router(fno_router)
+app.include_router(fundamentals_router)
+app.include_router(notifications_router)
 
 @app.on_event("startup")
 def on_startup():
@@ -87,6 +93,18 @@ def on_startup():
     if os.environ.get("DISABLE_ALERTS") != "1":
         from alerts import alert_runner
         alert_runner.start()
+    # Broker clock: order matching, AMO at open, MIS square-off at 15:20, day-order expiry
+    if os.environ.get("DISABLE_BROKER") != "1":
+        from broker import broker_runner
+        broker_runner.start()
+    # Fundamentals: daily background refresh of the Nifty 500 screener universe
+    import fundamentals
+    if fundamentals.background_enabled() and os.environ.get("DISABLE_NEWS_REFRESH") != "1":
+        fundamentals.refresher.start()
+    # Telegram bot (only when TELEGRAM_BOT_TOKEN is set): links chats to accounts for alert delivery
+    if os.environ.get("DISABLE_TELEGRAM") != "1":
+        import notify
+        notify.bot.start()
 
 # ==================== MARKET DATA ENDPOINTS ====================
 
@@ -364,97 +382,130 @@ def _optional_user(authorization: Optional[str], session):
     return None
 
 
+def _copilot_inputs(req: "AICopilotQueryRequest", authorization: Optional[str]) -> Dict[str, Any]:
+    """Everything the Copilot needs: knowledge-base retrieval, live tools and the chart snapshot."""
+    from sqlmodel import Session as _Session
+    from ai_context import build_quantitative_market_snapshot
+    from models import engine as _engine
+    from rag import local_rag
+    from rag.live import plan_and_fetch
+    from rag.retriever import LocalRAG
+
+    symbol = market_data._normalize_symbol(req.symbol)
+    history = [t.model_dump() for t in (req.history or [])]
+    query = req.query.strip()
+    # Follow-ups ("and its RSI?", "what about that one?") keep talking about the symbol named last turn
+    search_query = query
+    last_user = next((h["content"] for h in reversed(history) if h.get("role") == "user"), "")
+    if last_user and re.search(r"\b(its|that|same|them|those|this one|that one|what about|and)\b", query, re.I):
+        prev = [s for s in local_rag.detect_symbols(last_user, None) if s != symbol]
+        if prev and not [s for s in local_rag.detect_symbols(query, None)]:
+            search_query = f"{query} ({' '.join(prev[:2])})"
+
+    live_info: Dict[str, Any] = {}
+    with _Session(_engine) as session:
+        user = _optional_user(authorization, session)
+        user_id = user.id if user else None
+        # 1) Local RAG: stored news, companies, earnings, the user's trades/journal, help guide (~1-10 ms)
+        try:
+            rag = local_rag.retrieve(search_query, session=session, user=user, active_symbol=symbol)
+        except Exception as e:
+            logger.warning(f"RAG retrieval failed: {e}")
+            rag = {"intents": ["chart"], "docs": [], "sources": [], "context": ""}
+        # 2) Live tools: quotes / technicals for any named symbol, screener news, earnings calendar,
+        #    period trade reports, live portfolio, market overview, movers, position sizing
+        try:
+            live_docs, live_info = plan_and_fetch(search_query, rag, session, user, symbol, req.timeframe)
+            rag = LocalRAG.prepend(rag, live_docs)
+        except Exception as e:
+            logger.warning(f"Live copilot tools failed: {e}")
+        rag["about_active"] = live_info.get("about_active", True)
+        rag["needs_login"] = live_info.get("needs_login", False)
+
+    chart_question = "chart" in rag.get("intents", ["chart"]) and rag["about_active"]
+    candles = (req.visible_candles or [])[-300:]
+    if not candles or len(candles) < 10:
+        try:
+            candles = market_data.get_historical_candles(symbol, interval=req.timeframe, period="5d")[-300:]
+        except Exception:
+            candles = []
+    if not candles and not rag.get("docs"):
+        raise HTTPException(status_code=404, detail=f"No chart data available for {symbol} right now.")
+    macro_candles = None
+    if chart_question and candles:   # higher-timeframe confluence only matters for chart questions
+        if req.timeframe in ["1m", "5m", "15m", "30m"]:
+            macro_tf, macro_period = "1h", "1mo"
+        elif req.timeframe in ["1h", "2h", "4h"]:
+            macro_tf, macro_period = "1d", "6mo"
+        else:
+            macro_tf, macro_period = "1wk", "2y"
+        try:
+            macro_candles = market_data.get_historical_candles(symbol, interval=macro_tf, period=macro_period)
+        except Exception:
+            macro_candles = None
+    snapshot = build_quantitative_market_snapshot(
+        symbol=symbol, timeframe=req.timeframe, candles=candles, macro_candles=macro_candles
+    ) if candles else {"symbol": symbol, "timeframe": req.timeframe, "error": "No chart data available"}
+    extra = {"rag_ms": rag.get("ms"), "live_tools": live_info.get("tools", []), "live_ms": live_info.get("ms"),
+             "personalised": user_id is not None}
+    return {"query": query, "snapshot": snapshot, "history": history, "rag": rag,
+            "user_key": f"u{user_id}" if user_id else "anon", "extra": extra}
+
+
 @app.post("/api/ai/copilot")
 def ai_copilot_endpoint(req: AICopilotQueryRequest, authorization: Optional[str] = Header(default=None)):
     if not req.query or not req.query.strip():
         raise HTTPException(status_code=400, detail="Please type a question for the copilot.")
     try:
-        from sqlmodel import Session as _Session
-        from ai_context import build_quantitative_market_snapshot
         from ai_service import ai_copilot
-        from models import engine as _engine
-        from rag import local_rag
-
-        from rag.live import plan_and_fetch
-        from rag.retriever import LocalRAG
-
-        symbol = market_data._normalize_symbol(req.symbol)
-        history = [t.model_dump() for t in (req.history or [])]
-        query = req.query.strip()
-        # Follow-ups ("and its RSI?", "what about that one?") keep talking about the symbol named last turn
-        search_query = query
-        last_user = next((h["content"] for h in reversed(history) if h.get("role") == "user"), "")
-        if last_user and re.search(r"\b(its|that|same|them|those|this one|that one|what about|and)\b", query, re.I):
-            prev = [s for s in local_rag.detect_symbols(last_user, None) if s != symbol]
-            if prev and not [s for s in local_rag.detect_symbols(query, None)]:
-                search_query = f"{query} ({' '.join(prev[:2])})"
-
-        live_info: Dict[str, Any] = {}
-        with _Session(_engine) as session:
-            user = _optional_user(authorization, session)
-            # 1) Local RAG: stored news, companies, earnings, the user's trades/journal, help guide (~1-10 ms)
-            try:
-                rag = local_rag.retrieve(search_query, session=session, user=user, active_symbol=symbol)
-            except Exception as e:
-                logger.warning(f"RAG retrieval failed: {e}")
-                rag = {"intents": ["chart"], "docs": [], "sources": [], "context": ""}
-            # 2) Live tools: quotes / technicals for any named symbol, screener news, earnings calendar,
-            #    period trade reports, live portfolio, market overview, movers, position sizing
-            try:
-                live_docs, live_info = plan_and_fetch(search_query, rag, session, user, symbol, req.timeframe)
-                rag = LocalRAG.prepend(rag, live_docs)
-            except Exception as e:
-                logger.warning(f"Live copilot tools failed: {e}")
-            rag["about_active"] = live_info.get("about_active", True)
-            rag["needs_login"] = live_info.get("needs_login", False)
-
-        chart_question = "chart" in rag.get("intents", ["chart"]) and rag["about_active"]
-
-        # 2) Chart snapshot. Prefer the exact candles the user is looking at.
-        candles = (req.visible_candles or [])[-300:]
-        if not candles or len(candles) < 10:
-            try:
-                candles = market_data.get_historical_candles(symbol, interval=req.timeframe, period="5d")[-300:]
-            except Exception:
-                candles = []
-        if not candles and not rag.get("docs"):
-            raise HTTPException(status_code=404, detail=f"No chart data available for {symbol} right now.")
-
-        # Higher timeframe confluence only matters for chart questions (saves a fetch on news/journal/help questions)
-        macro_candles = None
-        if chart_question and candles:
-            if req.timeframe in ["1m", "5m", "15m", "30m"]:
-                macro_tf, macro_period = "1h", "1mo"
-            elif req.timeframe in ["1h", "2h", "4h"]:
-                macro_tf, macro_period = "1d", "6mo"
-            else:
-                macro_tf, macro_period = "1wk", "2y"
-            try:
-                macro_candles = market_data.get_historical_candles(symbol, interval=macro_tf, period=macro_period)
-            except Exception:
-                macro_candles = None
-
-        snapshot = build_quantitative_market_snapshot(
-            symbol=symbol, timeframe=req.timeframe, candles=candles, macro_candles=macro_candles
-        ) if candles else {"symbol": symbol, "timeframe": req.timeframe, "error": "No chart data available"}
-
+        inp = _copilot_inputs(req, authorization)
         response = ai_copilot.generate_copilot_response(
-            user_query=query,
-            market_snapshot=snapshot,
-            conversation_history=history,
-            rag=rag,
-            user_key=f"u{user.id}" if user else "anon",
-        )
-        response["rag_ms"] = rag.get("ms")
-        response["live_tools"] = live_info.get("tools", [])
-        response["live_ms"] = live_info.get("ms")
-        response["personalised"] = user is not None
+            user_query=inp["query"], market_snapshot=inp["snapshot"], conversation_history=inp["history"],
+            rag=inp["rag"], user_key=inp["user_key"])
+        response.update(inp["extra"])
         return {"status": "SUCCESS", "data": response}
     except HTTPException:
         raise
     except Exception as e:
         logger.exception("Copilot failed")
         raise HTTPException(status_code=500, detail=f"AI Copilot Error: {str(e)}")
+
+
+@app.post("/api/ai/copilot/stream")
+def ai_copilot_stream(req: AICopilotQueryRequest, authorization: Optional[str] = Header(default=None)):
+    """Server-Sent Events: status -> meta -> delta... -> [replace] -> done (or error)."""
+    from fastapi.responses import StreamingResponse
+    if not req.query or not req.query.strip():
+        raise HTTPException(status_code=400, detail="Please type a question for the copilot.")
+
+    def sse(event: str, data: Any) -> str:
+        return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+    def events():
+        from ai_service import ai_copilot
+        yield sse("status", {"text": "Gathering live data…"})
+        try:
+            inp = _copilot_inputs(req, authorization)
+        except HTTPException as e:
+            yield sse("error", {"detail": e.detail})
+            return
+        except Exception as e:
+            logger.exception("Copilot inputs failed")
+            yield sse("error", {"detail": f"AI Copilot Error: {e}"})
+            return
+        try:
+            for ev, data in ai_copilot.stream_copilot_response(
+                    user_query=inp["query"], market_snapshot=inp["snapshot"], conversation_history=inp["history"],
+                    rag=inp["rag"], user_key=inp["user_key"]):
+                if ev == "meta":
+                    data = {**data, **inp["extra"]}
+                yield sse(ev, data)
+        except Exception as e:
+            logger.exception("Copilot stream failed")
+            yield sse("error", {"detail": f"AI Copilot Error: {e}"})
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/api/ai/rag-status")
