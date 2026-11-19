@@ -619,6 +619,7 @@ function InteractiveChartStation({
   // 4. Update Candles & Indicators Data
   const hasFittedRef = useRef(false);
   const currentCandleRef = useRef(null);
+  const dataStepRef = useRef(0); // bar length (s) of the candles currently on the chart
 
   useEffect(() => {
     if (!candleSeriesRef.current || !candles || !candles.length) return;
@@ -638,6 +639,12 @@ function InteractiveChartStation({
 
     candleSeriesRef.current.setData(uniqueCandles);
     currentCandleRef.current = { ...uniqueCandles[uniqueCandles.length - 1] };
+    // Typical gap between recent bars = the loaded data's bar length. Lower quartile, so overnight gaps (longer) and
+    // the odd irregular bar Yahoo sometimes adds (shorter) don't skew it.
+    const gaps = [];
+    for (let i = Math.max(1, uniqueCandles.length - 40); i < uniqueCandles.length; i++) gaps.push(uniqueCandles[i].time - uniqueCandles[i - 1].time);
+    gaps.sort((a, b) => a - b);
+    dataStepRef.current = gaps.length >= 3 ? gaps[Math.floor(gaps.length / 4)] : 0;
 
     // Volume Series
     if (volumeSeriesRef.current) {
@@ -649,20 +656,21 @@ function InteractiveChartStation({
       volumeSeriesRef.current.setData(volumeData);
     }
 
-    // EMAs
+    // EMAs. A hidden series must be EMPTIED, not just hidden: the chart's time axis is the union of every series'
+    // timestamps (visible or not), so stale 15m EMA points left in a hidden series would spread 1h candles apart.
     if (ema9SeriesRef.current) {
       ema9SeriesRef.current.applyOptions({ visible: showEMA9 });
-      if (showEMA9) ema9SeriesRef.current.setData(calculateEMA(uniqueCandles, ind.ema[0]));
+      ema9SeriesRef.current.setData(showEMA9 ? calculateEMA(uniqueCandles, ind.ema[0]) : []);
       ema9SeriesRef.current.applyOptions({ title: `EMA ${ind.ema[0]}` });
     }
     if (ema21SeriesRef.current) {
       ema21SeriesRef.current.applyOptions({ visible: showEMA21 });
-      if (showEMA21) ema21SeriesRef.current.setData(calculateEMA(uniqueCandles, ind.ema[1]));
+      ema21SeriesRef.current.setData(showEMA21 ? calculateEMA(uniqueCandles, ind.ema[1]) : []);
       ema21SeriesRef.current.applyOptions({ title: `EMA ${ind.ema[1]}` });
     }
     if (ema50SeriesRef.current) {
       ema50SeriesRef.current.applyOptions({ visible: showEMA50 });
-      if (showEMA50) ema50SeriesRef.current.setData(calculateEMA(uniqueCandles, ind.ema[2]));
+      ema50SeriesRef.current.setData(showEMA50 ? calculateEMA(uniqueCandles, ind.ema[2]) : []);
       ema50SeriesRef.current.applyOptions({ title: `EMA ${ind.ema[2]}` });
     }
 
@@ -736,6 +744,9 @@ function InteractiveChartStation({
       // New bar when the tick belongs to the next slot (slots are aligned to the 09:15 IST open, like NSE/Yahoo).
       // Without this the last candle kept stretching after its minute ended and the chart looked frozen.
       const step = TF_SECONDS[timeframe];
+      // Just switched timeframe and the new candles haven't arrived: the chart still holds the old timeframe's bars,
+      // so don't start new-size bars on top of them (they'd break the candle spacing). Resume once the data matches.
+      if (step && dataStepRef.current && (dataStepRef.current < step * 0.75 || dataStepRef.current > step * 1.5)) return;
       if (step) {
         const t = Number(currentTick.timestamp) || Math.floor(Date.now() / 1000);
         const open915 = Math.floor((t + 19800) / 86400) * 86400 - 19800 + (9 * 60 + 15) * 60;
