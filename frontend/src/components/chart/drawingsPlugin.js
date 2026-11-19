@@ -28,6 +28,20 @@ export function makeTimeMapper(series, fallbackStep = 60) {
   return { toLogical, toTime, ready: n > 0 };
 }
 
+// Pixel X for a (possibly fractional) bar position. lightweight-charts' logicalToCoordinate only handles whole bar
+// numbers (a fraction comes back as 0), and a drawing made on another timeframe usually sits between bars here,
+// so interpolate between the two neighbouring bars. Rendering AND click hit-testing must both use this.
+export function logicalToPixel(timeScale, logical) {
+  if (logical == null || !Number.isFinite(logical)) return null;
+  const lFloor = Math.floor(logical);
+  const lCeil = Math.ceil(logical);
+  if (lFloor === lCeil) return timeScale.logicalToCoordinate(logical);
+  const x0 = timeScale.logicalToCoordinate(lFloor);
+  const x1 = timeScale.logicalToCoordinate(lCeil);
+  if (x0 != null && x1 != null) return x0 + (logical - lFloor) * (x1 - x0);
+  return timeScale.logicalToCoordinate(Math.round(logical));
+}
+
 // A drawing with logical coordinates for the CURRENT chart (old drawings saved before times were added keep l1/l2)
 export function resolveDrawing(d, m) {
   if (!d || !m?.ready || d.t1 == null) return d;
@@ -128,30 +142,7 @@ class DrawingsRenderer {
       const allDrawings = [...drawings, ...(current ? [current] : [])].map((d) => resolveDrawing(d, mapper));
       if (!allDrawings.length) return;
 
-      // Helper to convert logical bar index to local canvas X coordinate
-      const logicalToX = (logical) => {
-        if (logical == null) return null;
-        const lFloor = Math.floor(logical);
-        const lCeil = Math.ceil(logical);
-        if (lFloor === lCeil) {
-          return timeScale.logicalToCoordinate(logical);
-        }
-        const x0 = timeScale.logicalToCoordinate(lFloor);
-        const x1 = timeScale.logicalToCoordinate(lCeil);
-        if (x0 != null && x1 != null) {
-          return x0 + (logical - lFloor) * (x1 - x0);
-        }
-        const range = timeScale.getVisibleLogicalRange();
-        if (range && range.to !== range.from) {
-          const rx0 = timeScale.logicalToCoordinate(Math.floor(range.from));
-          const rx1 = timeScale.logicalToCoordinate(Math.floor(range.to));
-          if (rx0 != null && rx1 != null) {
-            const step = (rx1 - rx0) / (range.to - range.from);
-            return rx0 + (logical - range.from) * step;
-          }
-        }
-        return timeScale.logicalToCoordinate(Math.round(logical));
-      };
+      const logicalToX = (logical) => logicalToPixel(timeScale, logical);
 
       // Helper to convert series price to local canvas Y coordinate
       const priceToY = (price) => {

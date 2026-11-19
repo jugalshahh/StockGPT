@@ -26,7 +26,7 @@ const loadInd = () => {
 };
 import { useTheme, getTheme, CHART_THEMES } from '../theme';
 
-import { TradingViewDrawingsPlugin, makeTimeMapper, resolveDrawing } from './chart/drawingsPlugin';
+import { TradingViewDrawingsPlugin, makeTimeMapper, resolveDrawing, logicalToPixel } from './chart/drawingsPlugin';
 import IndicatorSettings from './chart/IndicatorSettings';
 
 // ==================== MAIN COMPONENT ====================
@@ -793,7 +793,7 @@ function InteractiveChartStation({
   // Time <-> bar-index mapper for the bars currently on the chart (drawings are stored in time + price)
   const getMapper = () => makeTimeMapper(candleSeriesRef.current, TF_SECONDS[timeframe] || 86400);
   const resolvedDrawings = (m = getMapper()) => drawingsRef.current.map((d) => resolveDrawing(d, m));
-  const xOf = (timeScale, l) => (l == null ? null : timeScale.logicalToCoordinate(l) ?? timeScale.logicalToCoordinate(Math.round(l)));
+  const xOf = (timeScale, l) => logicalToPixel(timeScale, l);
 
   // Stop the chart from panning for the rest of this press (set immediately, not on the next render)
   const freezeChartPan = () => {
