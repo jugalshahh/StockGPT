@@ -1,4 +1,39 @@
 /* Drawing tools (trend lines, Fibonacci, rectangles...) rendered as a lightweight-charts series primitive. */
+
+// Drawings are stored in TIME (unix seconds) + price, not bar index, so a shape drawn on the 1D chart lands on the same
+// dates/prices on 1m, 5m, 1h... (it just covers more or fewer bars). These helpers convert between a (fractional)
+// logical bar index and time using the series' own bars, interpolating inside the data and extrapolating past either end.
+export function makeTimeMapper(series, fallbackStep = 60) {
+  let times = [];
+  try { times = (series?.data?.() || []).map((b) => b.time).filter((t) => typeof t === 'number'); } catch { times = []; }
+  const n = times.length;
+  const stepAt = (i) => (n > 1 ? Math.max(1, times[i + 1] - times[i]) : fallbackStep);
+  const headStep = n > 1 ? stepAt(0) : fallbackStep;
+  const tailStep = n > 1 ? stepAt(n - 2) : fallbackStep;
+  const toLogical = (t) => {
+    if (t == null || !n) return null;
+    if (t <= times[0]) return (t - times[0]) / headStep;
+    if (t >= times[n - 1]) return n - 1 + (t - times[n - 1]) / tailStep;
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (times[mid] <= t) lo = mid; else hi = mid; }
+    return lo + (t - times[lo]) / (times[hi] - times[lo]);
+  };
+  const toTime = (l) => {
+    if (l == null || !n) return null;
+    if (l <= 0) return times[0] + l * headStep;
+    if (l >= n - 1) return times[n - 1] + (l - (n - 1)) * tailStep;
+    const i = Math.floor(l);
+    return times[i] + (l - i) * (times[i + 1] - times[i]);
+  };
+  return { toLogical, toTime, ready: n > 0 };
+}
+
+// A drawing with logical coordinates for the CURRENT chart (old drawings saved before times were added keep l1/l2)
+export function resolveDrawing(d, m) {
+  if (!d || !m?.ready || d.t1 == null) return d;
+  return { ...d, l1: m.toLogical(d.t1), l2: m.toLogical(d.t2 ?? d.t1) };
+}
+
 // ==================== TRADINGVIEW DRAWINGS PRIMITIVE PLUGIN ====================
 // Implements Lightweight Charts v5 ISeriesPrimitive so that shapes are drawn directly
 // into the chart rendering pipeline and automatically follow pan, zoom, scale, and scroll!
@@ -28,8 +63,25 @@ export class TradingViewDrawingsPlugin {
     return this._paneViews;
   }
 
+  // Price tag on the right axis for every horizontal line (like TradingView)
   priceAxisViews() {
-    return [];
+    const series = this._series;
+    if (!series) return [];
+    const { selectedId } = this._getHoveredOrSelected?.() || {};
+    const cur = this._getCurrentDrawing?.();
+    return [...(this._getDrawings() || []), ...(cur ? [cur] : [])]
+      .filter((d) => d.type === 'ray' && d.p1 != null)
+      .map((d) => {
+        const sel = d.id === selectedId;
+        return {
+          coordinate: () => series.priceToCoordinate(d.p1) ?? -100,
+          text: () => d.p1.toFixed(2),
+          textColor: () => '#111827',
+          backColor: () => (sel ? '#fbbf24' : '#f59e0b'),
+          visible: () => true,
+          tickVisible: () => true,
+        };
+      });
   }
 
   timeAxisViews() {
@@ -72,7 +124,8 @@ class DrawingsRenderer {
       const current = this._source._getCurrentDrawing?.();
       const { selectedId } = this._source._getHoveredOrSelected?.() || {};
 
-      const allDrawings = [...drawings, ...(current ? [current] : [])];
+      const mapper = makeTimeMapper(series);
+      const allDrawings = [...drawings, ...(current ? [current] : [])].map((d) => resolveDrawing(d, mapper));
       if (!allDrawings.length) return;
 
       // Helper to convert logical bar index to local canvas X coordinate
@@ -109,7 +162,8 @@ class DrawingsRenderer {
       const canvasWidth = scope.mediaSize.width;
 
       allDrawings.forEach((d) => {
-        const x1 = logicalToX(d.l1);
+        // A horizontal line only needs its price; never hide it because its anchor bar is off-screen
+        const x1 = logicalToX(d.l1) ?? (d.type === 'ray' ? canvasWidth / 2 : null);
         const y1 = priceToY(d.p1);
         const x2 = logicalToX(d.l2);
         const y2 = priceToY(d.p2);
@@ -154,35 +208,25 @@ class DrawingsRenderer {
             ctx.fill();
           }
         } else if (d.type === 'ray') {
-          // Horizontal Ray: extends rightwards across the chart
+          // Horizontal line: infinite in BOTH directions, across the whole pane (TradingView "Horizontal Line")
           ctx.beginPath();
-          ctx.moveTo(x1, y1);
+          ctx.moveTo(0, y1);
           ctx.lineTo(canvasWidth, y1);
           ctx.strokeStyle = isSelected ? '#fbbf24' : '#f59e0b';
-          ctx.lineWidth = isSelected ? 2.5 : 1.5;
-          ctx.setLineDash([5, 5]);
+          ctx.lineWidth = isSelected ? 2 : 1.5;
           ctx.stroke();
 
-          // Anchor point at start
           if (isSelected) {
+            // Grab handle where it was placed (clamped into view) - drag anywhere on the line to move it
+            const hx = Math.min(Math.max(x1, 12), canvasWidth - 12);
             ctx.fillStyle = '#d97706';
             ctx.beginPath();
-            ctx.arc(x1, y1, 6, 0, Math.PI * 2);
+            ctx.arc(hx, y1, 6, 0, Math.PI * 2);
             ctx.fill();
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 2;
             ctx.stroke();
-          } else {
-            ctx.fillStyle = '#f59e0b';
-            ctx.beginPath();
-            ctx.arc(x1, y1, 4, 0, Math.PI * 2);
-            ctx.fill();
           }
-
-          // Price Tag label on ray
-          ctx.fillStyle = isSelected ? '#fbbf24' : '#f59e0b';
-          ctx.font = '10px monospace';
-          ctx.fillText(`₹${d.p1?.toFixed(2)}`, x1 + 10, y1 - 4);
         } else if (d.type === 'rectangle') {
           if (x2 == null || y2 == null) {
             ctx.restore();

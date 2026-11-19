@@ -26,7 +26,7 @@ const loadInd = () => {
 };
 import { useTheme, getTheme, CHART_THEMES } from '../theme';
 
-import { TradingViewDrawingsPlugin } from './chart/drawingsPlugin';
+import { TradingViewDrawingsPlugin, makeTimeMapper, resolveDrawing } from './chart/drawingsPlugin';
 import IndicatorSettings from './chart/IndicatorSettings';
 
 // ==================== MAIN COMPONENT ====================
@@ -150,7 +150,7 @@ function InteractiveChartStation({
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     saveTimeoutRef.current = setTimeout(() => {
       try {
-        localStorage.setItem(`drawings_${symbol}`, JSON.stringify(newDrawings));
+        localStorage.setItem(`drawings_${symbol}`, JSON.stringify(newDrawings.filter((d) => !d.temp)));
       } catch (e) {}
     }, 250);
 
@@ -237,8 +237,13 @@ function InteractiveChartStation({
       const highlightBox = {
         id: patternHighlightId,
         type: 'rectangle',
-        p1: { logical: startIdx, price: p1_price },
-        p2: { logical: Math.max(startIdx + 2, endIdx), price: p2_price },
+        temp: true,
+        l1: startIdx,
+        p1: p1_price,
+        t1: allCandles[startIdx]?.time,
+        l2: Math.max(startIdx + 2, endIdx),
+        p2: p2_price,
+        t2: allCandles[Math.min(allCandles.length - 1, Math.max(startIdx + 2, endIdx))]?.time,
         color: pattern.type?.includes('bullish') ? '#10b981' : '#f43f5e',
         fillColor: pattern.type?.includes('bullish') ? 'rgba(16, 185, 129, 0.35)' : 'rgba(244, 63, 94, 0.35)',
         label: `✨ ${pattern.name || 'AI Pattern'}`
@@ -760,7 +765,31 @@ function InteractiveChartStation({
     } catch (e) {}
   }, [currentTick, symbol, candles, isMarketOpen, timeframe]);
 
+  // One-time upgrade: drawings saved before times were stored get their times from the chart they are opened on
+  useEffect(() => {
+    const legacy = drawings.some((d) => d.t1 == null && !d.temp && d.l1 != null);
+    if (!legacy || !candles?.length) return;
+    const m = makeTimeMapper(candleSeriesRef.current, TF_SECONDS[timeframe] || 86400);
+    if (!m.ready) return;
+    updateDrawings(drawings.map((d) => (d.t1 == null && !d.temp && d.l1 != null ? { ...d, t1: m.toTime(d.l1), t2: m.toTime(d.l2 ?? d.l1) } : d)), false);
+  }, [drawings, candles, timeframe, updateDrawings]);
+
+  // Timeframe/data changed: shapes keep their dates and prices, so repaint them against the new bars
+  useEffect(() => { pluginRef.current?.requestUpdate(); }, [candles, timeframe]);
+
   // ==================== INTERACTIVE MOUSE / DRAWING HANDLERS ====================
+
+  // Time <-> bar-index mapper for the bars currently on the chart (drawings are stored in time + price)
+  const getMapper = () => makeTimeMapper(candleSeriesRef.current, TF_SECONDS[timeframe] || 86400);
+  const resolvedDrawings = (m = getMapper()) => drawingsRef.current.map((d) => resolveDrawing(d, m));
+  const xOf = (timeScale, l) => (l == null ? null : timeScale.logicalToCoordinate(l) ?? timeScale.logicalToCoordinate(Math.round(l)));
+
+  // Stop the chart from panning for the rest of this press (set immediately, not on the next render)
+  const freezeChartPan = () => {
+    try { chartRef.current?.applyOptions({ handleScroll: { pressedMouseMove: false, horzTouchDrag: false, vertTouchDrag: false } }); } catch (e) { /* chart gone */ }
+  };
+  const dragMovedRef = useRef(false);
+  const dragSnapshotRef = useRef(null); // drawings before the drag began, for undo
 
   const getCoordinates = (e) => {
     const chart = chartRef.current;
@@ -775,42 +804,32 @@ function InteractiveChartStation({
     const price = series.coordinateToPrice(y);
 
     if (logical == null || price == null) return null;
-    return { logical, price, x, y };
+    return { logical, price, x, y, time: getMapper().toTime(logical) };
   };
 
-  // Helper: Find which drawing handle (edge/anchor) is clicked
-  const findHandleAtCoords = (coords) => {
+  // Helper: Find which drawing handle (corner/anchor) is under the cursor
+  const findHandleAtCoords = (coords, list = resolvedDrawings()) => {
     const chart = chartRef.current;
     const series = candleSeriesRef.current;
     if (!chart || !series) return null;
-
     const timeScale = chart.timeScale();
 
     // Prioritize currently selected drawing first
     const targetDrawings = selectedId
-      ? [drawings.find((d) => d.id === selectedId), ...drawings.filter((d) => d.id !== selectedId)].filter(Boolean)
-      : drawings;
+      ? [list.find((d) => d.id === selectedId), ...list.filter((d) => d.id !== selectedId)].filter(Boolean)
+      : list;
 
     for (const d of targetDrawings) {
-      const x1 = timeScale.logicalToCoordinate(Math.round(d.l1));
+      const x1 = xOf(timeScale, d.l1);
       const y1 = series.priceToCoordinate(d.p1);
-      const x2 = timeScale.logicalToCoordinate(Math.round(d.l2));
+      const x2 = xOf(timeScale, d.l2);
       const y2 = series.priceToCoordinate(d.p2);
-
       if (x1 == null || y1 == null) continue;
 
       if (d.type === 'trendline' || d.type === 'fibonacci') {
         if (x2 == null || y2 == null) continue;
-        if (Math.hypot(coords.x - x1, coords.y - y1) < 10) {
-          return { drawingId: d.id, handle: 'p1' };
-        }
-        if (Math.hypot(coords.x - x2, coords.y - y2) < 10) {
-          return { drawingId: d.id, handle: 'p2' };
-        }
-      } else if (d.type === 'ray') {
-        if (Math.hypot(coords.x - x1, coords.y - y1) < 10) {
-          return { drawingId: d.id, handle: 'p1' };
-        }
+        if (Math.hypot(coords.x - x1, coords.y - y1) < 10) return { drawingId: d.id, handle: 'p1' };
+        if (Math.hypot(coords.x - x2, coords.y - y2) < 10) return { drawingId: d.id, handle: 'p2' };
       } else if (d.type === 'rectangle') {
         if (x2 == null || y2 == null) continue;
         const corners = [
@@ -820,10 +839,48 @@ function InteractiveChartStation({
           { handle: 'corner_4', x: x2, y: y1 },
         ];
         for (const c of corners) {
-          if (Math.hypot(coords.x - c.x, coords.y - c.y) < 10) {
-            return { drawingId: d.id, handle: c.handle };
-          }
+          if (Math.hypot(coords.x - c.x, coords.y - c.y) < 10) return { drawingId: d.id, handle: c.handle };
         }
+      }
+      // Horizontal lines have no resize handle: grabbing the line anywhere moves it (see findBodyAtCoords)
+    }
+    return null;
+  };
+
+  // Helper: which drawing's body (line / inside of a rectangle) is under the cursor, topmost first
+  const findBodyAtCoords = (coords, list = resolvedDrawings()) => {
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (!chart || !series) return null;
+    const timeScale = chart.timeScale();
+
+    for (let i = list.length - 1; i >= 0; i--) {
+      const d = list[i];
+      const x1 = xOf(timeScale, d.l1);
+      const y1 = series.priceToCoordinate(d.p1);
+      const x2 = xOf(timeScale, d.l2);
+      const y2 = series.priceToCoordinate(d.p2);
+      if (y1 == null) continue;
+
+      if (d.type === 'ray') {
+        if (Math.abs(coords.y - y1) < 6) return d; // infinite both ways: anywhere along it
+        continue;
+      }
+      if (x1 == null) continue;
+      if (d.type === 'trendline') {
+        if (x2 == null || y2 == null) continue;
+        const C = x2 - x1;
+        const D = y2 - y1;
+        const lenSq = C * C + D * D;
+        const param = lenSq ? Math.min(1, Math.max(0, ((coords.x - x1) * C + (coords.y - y1) * D) / lenSq)) : 0;
+        if (Math.hypot(coords.x - (x1 + param * C), coords.y - (y1 + param * D)) < 8) return d;
+      } else if (d.type === 'rectangle') {
+        if (x2 == null || y2 == null) continue;
+        if (coords.x >= Math.min(x1, x2) - 4 && coords.x <= Math.max(x1, x2) + 4 &&
+            coords.y >= Math.min(y1, y2) - 4 && coords.y <= Math.max(y1, y2) + 4) return d;
+      } else if (d.type === 'fibonacci') {
+        if (y2 == null) continue;
+        if (coords.y >= Math.min(y1, y2) - 5 && coords.y <= Math.max(y1, y2) + 5 && coords.x >= Math.min(x1, x2 ?? x1) - 20) return d;
       }
     }
     return null;
@@ -836,115 +893,45 @@ function InteractiveChartStation({
     if (!coords) return;
 
     if (activeTool === 'select') {
-      // 1. Check if user clicked directly on an edge handle to extend/modify it!
-      const hitHandle = findHandleAtCoords(coords);
+      const list = resolvedDrawings();
+      dragMovedRef.current = false;
+      dragSnapshotRef.current = drawingsRef.current;
+
+      // 1. A corner / end handle: resize
+      const hitHandle = findHandleAtCoords(coords, list);
       if (hitHandle) {
+        freezeChartPan();
         setSelectedId(hitHandle.drawingId);
         setDragHandle(hitHandle);
         return;
       }
 
-      // 2. Otherwise perform hit testing to select a drawing
-      const chart = chartRef.current;
-      const series = candleSeriesRef.current;
-      if (!chart || !series) return;
-
-      const timeScale = chart.timeScale();
-      let clickedId = null;
-
-      for (let i = drawings.length - 1; i >= 0; i--) {
-        const d = drawings[i];
-        const x1 = timeScale.logicalToCoordinate(Math.round(d.l1));
-        const y1 = series.priceToCoordinate(d.p1);
-        const x2 = timeScale.logicalToCoordinate(Math.round(d.l2));
-        const y2 = series.priceToCoordinate(d.p2);
-
-        if (x1 == null || y1 == null) continue;
-
-        if (d.type === 'ray') {
-          if (Math.abs(coords.y - y1) < 8 && coords.x >= x1 - 10) {
-            clickedId = d.id;
-            break;
-          }
-        } else if (d.type === 'trendline') {
-          if (x2 == null || y2 == null) continue;
-          const A = coords.x - x1;
-          const B = coords.y - y1;
-          const C = x2 - x1;
-          const D = y2 - y1;
-          const dot = A * C + B * D;
-          const lenSq = C * C + D * D;
-          let param = -1;
-          if (lenSq !== 0) param = dot / lenSq;
-
-          let xx, yy;
-          if (param < 0) {
-            xx = x1;
-            yy = y1;
-          } else if (param > 1) {
-            xx = x2;
-            yy = y2;
-          } else {
-            xx = x1 + param * C;
-            yy = y1 + param * D;
-          }
-          const dx = coords.x - xx;
-          const dy = coords.y - yy;
-          if (Math.sqrt(dx * dx + dy * dy) < 8) {
-            clickedId = d.id;
-            break;
-          }
-        } else if (d.type === 'rectangle') {
-          if (x2 == null || y2 == null) continue;
-          const minX = Math.min(x1, x2);
-          const maxX = Math.max(x1, x2);
-          const minY = Math.min(y1, y2);
-          const maxY = Math.max(y1, y2);
-          if (coords.x >= minX && coords.x <= maxX && coords.y >= minY && coords.y <= maxY) {
-            clickedId = d.id;
-            break;
-          }
-        } else if (d.type === 'fibonacci') {
-          if (y2 == null) continue;
-          const minY = Math.min(y1, y2);
-          const maxY = Math.max(y1, y2);
-          if (coords.y >= minY - 5 && coords.y <= maxY + 5) {
-            clickedId = d.id;
-            break;
-          }
-        }
+      // 2. The shape itself: select it and pick it up - press and drag moves the whole drawing
+      const body = findBodyAtCoords(coords, list);
+      if (body) {
+        freezeChartPan();
+        setSelectedId(body.id);
+        setDragHandle({ drawingId: body.id, handle: 'move', startL: coords.logical, startP: coords.price, orig: body });
+      } else {
+        setSelectedId(null);
       }
-
-      setSelectedId(clickedId);
       pluginRef.current?.requestUpdate();
       return;
     }
 
-    // Creating new drawing with active tool
+    const newId = `d_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+    const point = { l1: coords.logical, p1: coords.price, t1: coords.time, l2: coords.logical, p2: coords.price, t2: coords.time };
+
+    // Horizontal line: one click places it
     if (activeTool === 'ray') {
-      const newD = {
-        id: `d_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-        type: 'ray',
-        l1: coords.logical,
-        p1: coords.price,
-        l2: coords.logical,
-        p2: coords.price,
-      };
+      const newD = { id: newId, type: 'ray', ...point };
       updateDrawings([...drawings, newD]);
       setSelectedId(newD.id);
       setActiveTool('select');
       return;
     }
 
-    const newDraft = {
-      id: `d_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-      type: activeTool,
-      l1: coords.logical,
-      p1: coords.price,
-      l2: coords.logical,
-      p2: coords.price,
-    };
-    setCurrentDrawing(newDraft);
+    setCurrentDrawing({ id: newId, type: activeTool, ...point });
     pluginRef.current?.requestUpdate();
   };
 
@@ -952,29 +939,25 @@ function InteractiveChartStation({
     const coords = getCoordinates(e);
     if (!coords) return;
 
-    // A. If currently dragging an edge handle to extend/reshape an existing drawing
+    // A. Dragging: resize a corner/end, or move the whole drawing
     if (dragHandle) {
+      const m = getMapper();
+      const at = (n, l, p) => ({ [`l${n}`]: l, [`t${n}`]: m.toTime(l), [`p${n}`]: p });
+      dragMovedRef.current = true;
       setDrawings((prev) =>
         prev.map((d) => {
           if (d.id !== dragHandle.drawingId) return d;
-          if (dragHandle.handle === 'p1') {
-            return { ...d, l1: coords.logical, p1: coords.price };
+          const { handle } = dragHandle;
+          if (handle === 'move') {
+            const o = dragHandle.orig;
+            const dL = coords.logical - dragHandle.startL; // shift by bars, so the shape keeps its size on screen
+            const dP = coords.price - dragHandle.startP;
+            return { ...d, ...at(1, o.l1 + dL, o.p1 + dP), ...at(2, o.l2 + dL, o.p2 + dP) };
           }
-          if (dragHandle.handle === 'p2') {
-            return { ...d, l2: coords.logical, p2: coords.price };
-          }
-          if (dragHandle.handle === 'corner_1') {
-            return { ...d, l1: coords.logical, p1: coords.price };
-          }
-          if (dragHandle.handle === 'corner_2') {
-            return { ...d, l2: coords.logical, p2: coords.price };
-          }
-          if (dragHandle.handle === 'corner_3') {
-            return { ...d, l1: coords.logical, p2: coords.price };
-          }
-          if (dragHandle.handle === 'corner_4') {
-            return { ...d, l2: coords.logical, p1: coords.price };
-          }
+          if (handle === 'p1' || handle === 'corner_1') return { ...d, ...at(1, coords.logical, coords.price) };
+          if (handle === 'p2' || handle === 'corner_2') return { ...d, ...at(2, coords.logical, coords.price) };
+          if (handle === 'corner_3') return { ...d, l1: coords.logical, t1: coords.time, p2: coords.price };
+          if (handle === 'corner_4') return { ...d, l2: coords.logical, t2: coords.time, p1: coords.price };
           return d;
         })
       );
@@ -984,29 +967,27 @@ function InteractiveChartStation({
 
     // B. If currently creating a new drawing
     if (currentDrawing) {
-      setCurrentDrawing((prev) => {
-        if (!prev) return null;
-        return {
-          ...prev,
-          l2: coords.logical,
-          p2: coords.price,
-        };
-      });
+      setCurrentDrawing((prev) => (prev ? { ...prev, l2: coords.logical, p2: coords.price, t2: coords.time } : null));
       pluginRef.current?.requestUpdate();
       return;
     }
 
-    // C. In Select mode: show resize crosshair cursor when hovering over handles
+    // C. Select mode: resize cursor on handles, move cursor on a shape
     if (activeTool === 'select') {
-      const handleUnderCursor = findHandleAtCoords(coords);
-      setCursorStyle(handleUnderCursor ? 'crosshair' : 'default');
+      const list = resolvedDrawings();
+      setCursorStyle(findHandleAtCoords(coords, list) ? 'crosshair' : findBodyAtCoords(coords, list) ? 'move' : 'default');
     }
   };
 
   const handleMouseUp = () => {
     if (dragHandle) {
-      // Save modified drawing to localStorage and history
-      updateDrawings([...drawingsRef.current], true);
+      // Save the moved/resized drawing (only if it actually moved, so a plain click does not fill the undo history)
+      if (dragMovedRef.current) {
+        const before = dragSnapshotRef.current;
+        if (before) { setUndoStack((st) => [...st, before]); setRedoStack([]); }
+        updateDrawings([...drawingsRef.current], false);
+      }
+      dragMovedRef.current = false;
       setDragHandle(null);
       return;
     }
@@ -1297,11 +1278,12 @@ function InteractiveChartStation({
         {/* Candlestick Chart Area + Interactive Drawing Event Layer */}
         <div
           className={`flex-1 w-full relative min-h-[300px] ${
-            activeTool !== 'select' || dragHandle !== null ? 'cursor-crosshair' : cursorStyle === 'crosshair' ? 'cursor-crosshair' : ''
+            dragHandle?.handle === 'move' ? 'cursor-grabbing' : activeTool !== 'select' || dragHandle !== null ? 'cursor-crosshair' : cursorStyle === 'crosshair' ? 'cursor-crosshair' : cursorStyle === 'move' ? 'cursor-move' : ''
           }`}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
         >
           {/* Lightweight Charts Canvas with Built-in Drawing Primitive */}
           <div ref={chartContainerRef} className="absolute inset-0 w-full h-full" />
