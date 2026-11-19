@@ -94,7 +94,8 @@ def lot_size(underlying: str, spot: float) -> int:
 
 
 def years_to_expiry(expiry: str, now: Optional[datetime] = None) -> float:
-    now = now or market_clock.now_ist()
+    # Priced as of the last close when the market is shut, so premiums don't keep decaying overnight / on weekends
+    now = now or market_clock.pricing_time()
     exp_dt = datetime.combine(date.fromisoformat(expiry), datetime.min.time(), tzinfo=market_clock.IST).replace(hour=15, minute=30)
     secs = (exp_dt - now).total_seconds()
     return max(secs, 0.0) / (365.0 * 86400)

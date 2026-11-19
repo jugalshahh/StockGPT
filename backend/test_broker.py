@@ -150,6 +150,10 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(gtt.status_code, 200, gtt.text)
         gid = gtt.json()["order"]["id"]
         with Session(engine, expire_on_commit=False) as s:
+            o = s.get(Order, day)                                  # placed during today's session, whatever the wall clock says
+            o.timestamp = market_clock.session_bounds(market_clock.now_ist())[1].astimezone(timezone.utc) - timedelta(hours=1)
+            s.add(o)
+            s.commit()
             ENG.expire_day_orders(s)
         self.assertEqual(self.status(day)[0], "CANCELLED")
         self.assertEqual(self.status(gid)[0], "PENDING")

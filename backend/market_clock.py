@@ -29,6 +29,21 @@ def is_market_open(now: datetime = None) -> bool:
     return o <= now <= c
 
 
+def pricing_time(now: datetime = None) -> datetime:
+    """The moment prices are 'as of'. During the session it is now; once the market shuts it stays pinned to the
+    last close (15:30 of the latest trading day), exactly like a real exchange where nothing moves after the bell."""
+    now = now or now_ist()
+    if is_market_open(now):
+        return now
+    d = now
+    while True:
+        if is_trading_day(d):
+            _, c = session_bounds(d)
+            if c <= now:
+                return c
+        d = d - timedelta(days=1)
+
+
 def after_mis_cutoff(now: datetime = None) -> bool:
     now = now or now_ist()
     return is_trading_day(now) and now.time() >= MIS_CUTOFF
