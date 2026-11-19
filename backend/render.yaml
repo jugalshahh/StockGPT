@@ -18,3 +18,9 @@ services:
         generateValue: true
       - key: GEMINI_API_KEY
         sync: false
+      # Optional: Telegram alerts (token from @BotFather)
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      # Your Vercel URL(s), comma-separated, so the browser may call the API
+      - key: ALLOWED_ORIGINS
+        sync: false
