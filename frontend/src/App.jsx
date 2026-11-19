@@ -714,11 +714,19 @@ export default function App() {
           <div className="hidden sm:flex items-center bg-dark-900/90 border border-slate-800/80 rounded-lg px-3 py-1 gap-3.5 shadow-sm">
             {/* Cash Balance + top-up */}
             <div className="flex items-center gap-1.5">
-              <div className="text-right">
+              <div
+                className="text-right"
+                title={`Cash ₹${(portfolio.cash_balance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}\nBlocked ₹${(portfolio.blocked_margin || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })} (open buy orders + F&O margin)\nAvailable to trade ₹${(portfolio.available_cash ?? portfolio.cash_balance ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+              >
                 <div className="text-[9px] text-slate-400 uppercase tracking-wider font-medium">Cash</div>
                 <div className="font-mono text-xs font-semibold text-slate-200">
                   ₹{livePortfolio.cash_balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                 </div>
+                {(portfolio.blocked_margin || 0) > 0 && (
+                  <div className="font-mono text-[9px] leading-tight text-amber-300">
+                    ₹{portfolio.blocked_margin.toLocaleString('en-IN', { maximumFractionDigits: 0 })} blocked
+                  </div>
+                )}
               </div>
               <button
                 onClick={() => setIsAddFundsOpen(true)}
