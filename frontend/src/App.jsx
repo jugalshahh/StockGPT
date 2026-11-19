@@ -7,11 +7,8 @@ import {
   Clock,
   ArrowUpRight,
   ArrowDownRight,
-  Layers,
-  Filter,
   BellPlus,
   History,
-  Activity,
   ReceiptText,
   User as UserIcon,
   LogOut,
@@ -26,6 +23,7 @@ import AddFundsModal from './components/AddFundsModal';
 import AlertsCenter from './components/alerts/AlertsCenter';
 import useAlertFeed from './hooks/useAlertFeed';
 import useIsMobile from './hooks/useIsMobile';
+import ToolRail from './components/ToolRail';
 import MobileNav from './components/mobile/MobileNav';
 import InteractiveChartStation from './components/InteractiveChartStation';
 import Watchlist from './components/Watchlist';
@@ -36,7 +34,6 @@ import AuthModal from './components/AuthModal';
 import CriticalNewsMarquee from './components/CriticalNewsMarquee';
 import NewsDetailModal from './components/NewsDetailModal';
 import ServerStatusBanner from './components/ServerStatusBanner';
-import { Newspaper } from 'lucide-react';
 import { API_BASE_URL, WS_BASE_URL } from './config';
 import { apiFetch, loadStoredUser, storeUser } from './api';
 import { useTheme, toggleTheme } from './theme';
@@ -652,6 +649,13 @@ export default function App() {
   const cbTabChange = useCallback((tab) => setBottomActiveTab(tab), []);
   const cbSelectSymbol = useCallback((sym) => setActiveSymbol(sym), []);
   const cbCloseNews = useCallback(() => setIsNewsScreenerOpen(false), []);
+  const openTool = useCallback((key) => {
+    if (key === 'copilot') setIsAICopilotOpen((prev) => !prev);
+    else if (key === 'fno') setIsFnoOpen(true);
+    else if (key === 'screener') setScreenerFor('');
+    else if (key === 'strategy') setIsStrategyLabOpen(true);
+    else if (key === 'news') setIsNewsScreenerOpen(true);
+  }, []);
   const cbOpenArticle = useCallback((article) => setSelectedNewsArticle(article), []);
   const cbExitPosition = useCallback((pos) => {
     setActiveSymbol(pos.symbol);
@@ -675,7 +679,7 @@ export default function App() {
           fetchCandles(activeSymbol, timeframe);
         }}
       />
-      <header className="phone-header h-14 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+      <header className="phone-header h-14 bg-dark-800 border-b border-slate-800 px-3 xl:px-4 gap-2 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-black text-white text-base shadow-lg shadow-blue-900/50">
@@ -683,7 +687,7 @@ export default function App() {
             </div>
             <div>
               <span className="font-bold text-sm tracking-tight text-white">STOCKGPT</span>
-              <span className="hide-on-phone text-[10px] text-blue-400 font-mono ml-1.5 uppercase font-semibold">NSE Paper Trading</span>
+              <span className="hide-on-phone hidden xl:inline text-[10px] text-blue-400 font-mono ml-1.5 uppercase font-semibold">NSE Paper Trading</span>
             </div>
           </div>
 
@@ -709,7 +713,7 @@ export default function App() {
         </div>
 
         {/* Right Section: Portfolio Metrics + Action Controls + User Profile */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 xl:gap-3">
           {/* Subtle Institutional Portfolio Metrics Strip */}
           <div className="hidden sm:flex items-center bg-dark-900/90 border border-slate-800/80 rounded-lg px-3 py-1 gap-3.5 shadow-sm">
             {/* Cash Balance + top-up */}
@@ -739,7 +743,7 @@ export default function App() {
             </div>
 
             {/* Invested */}
-            <div className="text-right hidden md:block">
+            <div className="text-right hidden xl:block">
               <div className="text-[9px] text-slate-400 uppercase tracking-wider font-medium">Invested</div>
               <div className="font-mono text-xs font-medium text-slate-400">
                 ₹{livePortfolio.invested_value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -785,7 +789,7 @@ export default function App() {
             </button>
           </div>
 
-          {/* Action Tools Cluster: AI Copilot, Strategy Lab, News Screener */}
+          {/* Theme + alerts. The tools (AI Copilot, F&O, Screener, Strategy Lab, News) live in the right-hand tool rail */}
           <div className="flex items-center gap-2">
             {/* Light / dark theme toggle */}
             <button
@@ -810,55 +814,6 @@ export default function App() {
                 </span>
               )}
             </button>
-            <button
-              onClick={() => setIsAICopilotOpen((prev) => !prev)}
-              className={`hide-on-phone flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                isAICopilotOpen
-                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/50 shadow-sm ring-1 ring-indigo-500/40 font-semibold'
-                  : 'bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-indigo-500/40'
-              }`}
-              title="Toggle AI Quantitative Copilot (Gemini)"
-            >
-              <Sparkles size={13} className={isAICopilotOpen ? 'text-indigo-400 animate-spin' : 'text-indigo-400'} />
-              <span className="font-sans">AI Copilot</span>
-            </button>
-
-            <button
-              onClick={() => setIsFnoOpen(true)}
-              className="hide-on-phone flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-violet-500/40 rounded-lg text-xs font-medium transition-all"
-              title="F&O: option chain, Greeks, strategy payoff and options paper trading"
-            >
-              <Layers size={13} className="text-violet-400" />
-              <span className="font-sans">F&amp;O</span>
-            </button>
-
-            <button
-              onClick={() => setScreenerFor('')}
-              className="hide-on-phone flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-emerald-500/40 rounded-lg text-xs font-medium transition-all"
-              title="Fundamentals and stock screener: P/E, ROE, ROCE, financials, shareholding"
-            >
-              <Filter size={13} className="text-emerald-400" />
-              <span className="hidden lg:inline font-sans">Screener</span>
-            </button>
-
-            <button
-              onClick={() => setIsStrategyLabOpen(true)}
-              className="hide-on-phone flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-sky-500/40 rounded-lg text-xs font-medium transition-all"
-              title="Open Strategy Backtesting Lab"
-            >
-              <Activity size={13} className="text-sky-400" />
-              <span className="hidden lg:inline">Strategy Lab</span>
-            </button>
-
-            <button
-              onClick={() => setIsNewsScreenerOpen(true)}
-              className="hide-on-phone flex items-center gap-1.5 px-3 py-1.5 bg-dark-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 hover:border-cyan-500/40 rounded-lg text-xs font-medium transition-all relative group"
-              title="Open Real-Time Financial News, Global Macro & Corporate Watch"
-            >
-              <Newspaper size={13} className="text-cyan-400" />
-              <span className="hidden md:inline">News Screener</span>
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400/80 animate-pulse ml-0.5" />
-            </button>
           </div>
 
           <div className="h-5 w-px bg-slate-800 hidden sm:block" />
@@ -872,8 +827,8 @@ export default function App() {
                 }`}>
                   {currentUser.username.substring(0, 2).toUpperCase()}
                 </div>
-                <div className="hidden sm:block text-left">
-                  <div className="text-xs font-semibold text-white leading-none">
+                <div className="hidden lg:block text-left min-w-0 max-w-[120px]">
+                  <div className="text-xs font-semibold text-white leading-none truncate">
                     {currentUser.username}
                   </div>
                   <div className="text-[9px] font-mono leading-none mt-0.5 text-slate-400">
@@ -892,7 +847,7 @@ export default function App() {
                   title="Save current progress and create permanent account"
                 >
                   <Sparkles size={12} />
-                  <span>Save Progress</span>
+                  <span className="hidden xl:inline">Save Progress</span>
                 </button>
               )}
 
@@ -1146,6 +1101,14 @@ export default function App() {
             backendWatchlist={watchlist}
           />
         </div>
+
+        {/* TradingView-style tool rail (desktop/laptop; phones use the bottom nav) */}
+        {!isMobile && (
+          <ToolRail
+            active={{ copilot: isAICopilotOpen, fno: isFnoOpen, screener: screenerFor !== null, strategy: isStrategyLabOpen, news: isNewsScreenerOpen }}
+            onOpen={openTool}
+          />
+        )}
       </div>
 
       {isMobile && (
