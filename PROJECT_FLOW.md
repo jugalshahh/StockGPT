@@ -7,7 +7,7 @@
 ## 1. System Overview & Tech Stack
 - **Project Name**: StockGPT (Indian Stock Screener & AI Financial Intelligence Platform)
 - **Repository**: `https://github.com/jugalshahh/StockGPT.git` (`main` branch)
-- **Live Production URL**: `https://stockgpt-wd1p.onrender.com`
+- **Live Production URL**: `https://jns-qwerty567-stockgpt-api.hf.space` (Migrated from Render)
 - **Frontend Stack**: React 18, Vite, Tailwind CSS, Lucide Icons, Recharts
 - **Backend Stack**: FastAPI (Python 3.11+), SQLModel / SQLAlchemy, **PostgreSQL in production via `DATABASE_URL`** (SQLite only for local dev), Uvicorn
 - **External Data Connectors**: Official NSE/BSE RSS, RBI, SEBI, PIB, Federal Reserve, ECB, GDELT DOC API, Business Standard, Economic Times.
