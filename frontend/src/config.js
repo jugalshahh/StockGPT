@@ -14,9 +14,11 @@ const isLocal =
   /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(hostname);
 
 const envApiUrl = import.meta.env.VITE_API_URL;
+// If an old stale Render URL is still set in Vercel environment variables, ignore it
+const effectiveEnvUrl = envApiUrl && !envApiUrl.includes('onrender.com') ? envApiUrl : null;
 
-export const API_BASE_URL = envApiUrl 
-  ? envApiUrl.replace(/\/+$/, '') 
+export const API_BASE_URL = effectiveEnvUrl 
+  ? effectiveEnvUrl.replace(/\/+$/, '') 
   : isLocal 
     ? (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]')
       ? 'http://127.0.0.1:8000'
