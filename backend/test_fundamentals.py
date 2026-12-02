@@ -35,6 +35,13 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(p["market_cap_cr"], 860000)     # rupees -> crore
         self.assertEqual(p["promoter_pct"], 71.8)
 
+    def test_market_cap_fallback_when_yahoo_omits_it(self):
+        info = {k: v for k, v in INFO.items() if k != "marketCap"}
+        self.assertEqual(fd.parse_info({**info, "sharesOutstanding": 1e9, "currentPrice": 2000})["market_cap_cr"], 200000)
+        self.assertEqual(fd.parse_info({**info, "trailingPE": 20, "netIncomeToCommon": 5e11})["market_cap_cr"], 1000000)
+        self.assertEqual(fd.estimate_market_cap_cr({"pe": 18.4, "net_income_cr": 51608.0}), 949587.0)
+        self.assertIsNone(fd.estimate_market_cap_cr({"pe": None, "net_income_cr": 51608.0}))
+
     def test_loss_maker_has_no_pe(self):
         self.assertIsNone(fd.parse_info({**INFO, "trailingPE": -12})["pe"])
 
