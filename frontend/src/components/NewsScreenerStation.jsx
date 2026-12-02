@@ -64,6 +64,7 @@ function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, onOpenArticleDet
 
   const [selectedEarningsEvent, setSelectedEarningsEvent] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isEarningsLoading, setIsEarningsLoading] = useState(false);
 
   const handleStockAutocomplete = async (text) => {
     setStockSearchQuery(text);
@@ -129,23 +130,24 @@ function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, onOpenArticleDet
 
   const fetchAllData = async () => {
     setIsLoading(true);
-    try {
-      const [resIndia, resGlobal, resFeed, resEarnings] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/news/india`),
-        fetch(`${API_BASE_URL}/api/news/global`),
-        fetch(`${API_BASE_URL}/api/news/feed?limit=60`),
-        fetch(`${API_BASE_URL}/api/earnings/upcoming`)
-      ]);
-
-      if (resIndia.ok) setIndiaNews(await resIndia.json());
-      if (resGlobal.ok) setGlobalNews(await resGlobal.json());
-      if (resFeed.ok) setLiveFeed(await resFeed.json());
-      if (resEarnings.ok) setEarnings(await resEarnings.json());
-    } catch (e) {
-      console.error('Failed to fetch news data:', e);
-    } finally {
-      setIsLoading(false);
-    }
+    // Each tab fills in as soon as its own data arrives; the earnings calendar is much slower than the news
+    // feeds, so it must not hold the news tabs back (they used to sit at "(0)" until it finished).
+    const load = async (path, setter) => {
+      try {
+        const res = await fetch(`${API_BASE_URL}${path}`);
+        if (res.ok) setter(await res.json());
+      } catch (e) {
+        console.error(`Failed to fetch ${path}:`, e);
+      }
+    };
+    setIsEarningsLoading(true);
+    load('/api/earnings/upcoming', setEarnings).finally(() => setIsEarningsLoading(false));
+    await Promise.all([
+      load('/api/news/india', setIndiaNews),
+      load('/api/news/global', setGlobalNews),
+      load('/api/news/feed?limit=60', setLiveFeed),
+    ]);
+    setIsLoading(false);
   };
 
   useEffect(() => {
@@ -736,6 +738,13 @@ function NewsScreenerStation({ isOpen, onClose, onSelectSymbol, onOpenArticleDet
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70 font-mono">
+                    {earnings.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="py-8 px-4 text-center font-sans text-slate-400">
+                          {isEarningsLoading ? 'Loading the earnings calendar…' : 'No upcoming earnings found.'}
+                        </td>
+                      </tr>
+                    )}
                     {earnings.map((e, idx) => (
                       <tr key={idx} className="hover:bg-slate-800/40 transition-colors">
                         <td className="py-3 px-4 font-sans font-bold text-white">
