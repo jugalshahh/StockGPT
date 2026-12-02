@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 import requests
-from sqlmodel import Session, select
+from sqlmodel import Session, or_, select
 
 from models import AppSetting, CompanyMetadata, Fundamentals, engine
 
@@ -97,6 +97,29 @@ def _clean_symbol(symbol: str) -> str:
 
 # ------------------------------------------------------------------ parsing
 
+def _market_cap_cr(info: Dict, price: Optional[float], pe: Optional[float]) -> Optional[float]:
+    """Market cap in crore. Yahoo sometimes omits `marketCap` (seen for RELIANCE and TCS), which used to drop
+    the biggest companies from the screener, so fall back to shares x price, then P/E x net income."""
+    mc = _num(info.get("marketCap"))
+    if not mc and price:
+        shares = _num(info.get("sharesOutstanding")) or _num(info.get("impliedSharesOutstanding"))
+        if shares:
+            mc = shares * price
+    if not mc and pe:
+        ni = _num(info.get("netIncomeToCommon"))
+        if ni and ni > 0:
+            mc = pe * ni
+    return _r(mc / CRORE, 0) if mc and mc > 0 else None
+
+
+def estimate_market_cap_cr(row: Dict) -> Optional[float]:
+    """Fallback for stored snapshots without a market cap: P/E x net income (both in our columns)."""
+    pe, ni = row.get("pe"), row.get("net_income_cr")
+    if pe and ni and pe > 0 and ni > 0:
+        return round(pe * ni, 0)
+    return None
+
+
 def parse_info(info: Dict) -> Dict:
     """Map Yahoo's `info` dict to our snapshot columns (pure function, unit-tested)."""
     price = _num(info.get("currentPrice")) or _num(info.get("regularMarketPrice")) or _num(info.get("previousClose"))
@@ -117,7 +140,7 @@ def parse_info(info: Dict) -> Dict:
         "industry": info.get("industry") or "",
         "yahoo_sector": info.get("sector") or "",
         "price": _r(price),
-        "market_cap_cr": _r((_num(info.get("marketCap")) or 0) / CRORE, 0) if info.get("marketCap") else None,
+        "market_cap_cr": _market_cap_cr(info, price, pe),
         "pe": _r(pe),
         "forward_pe": _r(info.get("forwardPE")),
         "pb": _r(info.get("priceToBook")),
@@ -456,10 +479,16 @@ def screen(filters: Dict[str, Dict[str, float]], sector: Optional[str] = None, q
     if sort not in SCREEN_FIELDS and sort not in ("symbol", "name", "sector"):
         raise FundamentalsError(f"Cannot sort by {sort}")
     with Session(engine) as s:
-        stmt = select(Fundamentals).where(Fundamentals.market_cap_cr != None)  # noqa: E711
+        # Keep every stock with usable data, not just those Yahoo gave a market cap for
+        stmt = select(Fundamentals).where(or_(Fundamentals.market_cap_cr != None,  # noqa: E711
+                                              Fundamentals.pe != None,  # noqa: E711
+                                              Fundamentals.revenue_cr != None))  # noqa: E711
         if universe_only:
             stmt = stmt.where(Fundamentals.in_universe == True)  # noqa: E712
         rows = [serialize(r) for r in s.exec(stmt).all()]
+    for r in rows:
+        if r.get("market_cap_cr") is None:
+            r["market_cap_cr"] = estimate_market_cap_cr(r)
     sectors = sorted({r["sector"] for r in rows if r["sector"]})
     ql = q.strip().lower()
     out = []
