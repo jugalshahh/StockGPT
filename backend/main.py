@@ -13,6 +13,7 @@ from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 import re
 import time
+import threading
 import json
 import logging
 from datetime import datetime, timezone
@@ -90,7 +91,8 @@ def on_startup():
             local_rag.warm_up_async()
         except Exception as e:
             logger.error(f"Could not warm up Copilot RAG: {e}")
-    import threading
+        if os.environ.get("DISABLE_NEWS_REFRESH") != "1":
+            _rebuild_earnings_cache()            # first News panel open is instant too
     threading.Thread(target=_seed_then_warm, name="startup-seed", daemon=True).start()
     # Strategy alerts: evaluate every active alert on each newly closed bar
     if os.environ.get("DISABLE_ALERTS") != "1":
@@ -314,10 +316,38 @@ def autocomplete_stock_news(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+# The calendar does a Yahoo lookup per company (~14 s cold), so serve it from memory and rebuild in the
+# background: callers get the last good copy instantly, and only the very first call waits.
+_EARNINGS_TTL = 15 * 60
+_earnings_cache: Dict[str, Any] = {"data": None, "at": 0.0}
+_earnings_lock = threading.Lock()
+
+
+def _rebuild_earnings_cache():
+    if not _earnings_lock.acquire(blocking=False):
+        return                                     # a rebuild is already running
+    try:
+        data = news_service.get_upcoming_earnings_calendar()
+        if data:
+            _earnings_cache["data"], _earnings_cache["at"] = data, time.time()
+    except Exception as e:
+        logging.getLogger("stockgpt").warning("earnings cache rebuild failed: %s", e)
+    finally:
+        _earnings_lock.release()
+
+
 @app.get("/api/earnings/upcoming")
 def get_upcoming_earnings():
     """Returns verified upcoming earnings calendar & board meetings for Indian equities."""
-    return news_service.get_upcoming_earnings_calendar()
+    if _earnings_cache["data"] is None:
+        _rebuild_earnings_cache()
+        if _earnings_cache["data"] is None:        # another request is building it: wait for that one
+            with _earnings_lock:
+                pass
+        return _earnings_cache["data"] or []
+    if time.time() - _earnings_cache["at"] > _EARNINGS_TTL:
+        threading.Thread(target=_rebuild_earnings_cache, name="earnings-cache", daemon=True).start()
+    return _earnings_cache["data"]
 
 @app.get("/api/admin/earnings/audit")
 def get_earnings_audit_metrics():
