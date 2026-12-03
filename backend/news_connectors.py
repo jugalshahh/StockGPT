@@ -221,6 +221,11 @@ class RSSConnector(BaseConnector):
                 published = parse_rss_pubdate(pub)
                 if published is None:
                     continue  # never invent a timestamp: undated items are dropped
+                # Some Indian feeds (e.g. RBI) label IST clock times as UTC, which puts them 5h30m in the future
+                now_utc = datetime.now(timezone.utc)
+                ist_shift = timedelta(hours=5, minutes=30)
+                if published > now_utc + timedelta(minutes=10) and published - ist_shift <= now_utc + timedelta(minutes=10):
+                    published -= ist_shift
                 summary = desc if len(desc) > 20 else (self.default_summary or title)
                 articles.append({
                     "headline": f"{self.headline_prefix}{title}",
