@@ -98,6 +98,12 @@ class RulesTest(unittest.TestCase):
             with self.assertRaises(RuleError, msg=bad):
                 ev.evaluate(bad)
 
+    def test_huge_exponent_is_rejected_quickly(self):
+        ev = RuleEvaluator(self.df)
+        with self.assertRaises(RuleError):
+            ev.evaluate("9 ** 9 ** 9 > 1")
+        self.assertEqual(len(ev.evaluate("close ** 2 > 0")), len(self.df))
+
     def test_unknown_function_message(self):
         with self.assertRaises(RuleError) as cm:
             RuleEvaluator(self.df).evaluate("foo(close) > 1")
