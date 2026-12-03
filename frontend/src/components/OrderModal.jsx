@@ -178,9 +178,10 @@ export default function OrderModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="bg-dark-800 border border-slate-700 w-full max-w-md rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      {/* Capped to the screen height: header + BUY/SELL stay put, the form scrolls, the submit button stays visible */}
+      <div className="bg-dark-800 border border-slate-700 w-full max-w-md max-h-[calc(100dvh-2rem)] flex flex-col rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-700 bg-dark-900">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3 border-b border-slate-700 bg-dark-900">
           <div>
             <div className="flex items-center gap-2">
               <span className="font-bold text-lg text-white">{symbol}</span>
@@ -196,7 +197,7 @@ export default function OrderModal({
         </div>
 
         {/* Action Toggle (BUY / SELL) */}
-        <div className="grid grid-cols-2 p-3 bg-dark-900/50 gap-2 border-b border-slate-800">
+        <div className="shrink-0 grid grid-cols-2 p-2.5 bg-dark-900/50 gap-2 border-b border-slate-800">
           <button
             type="button"
             onClick={() => handleSwitchAction('BUY')}
@@ -223,7 +224,7 @@ export default function OrderModal({
 
         {/* Current Holding Banner if in SELL mode */}
         {orderType === 'SELL' && (
-          <div className="px-6 pt-3 pb-0">
+          <div className="shrink-0 px-5 pt-3 pb-0">
             {currentHolding ? (
               <div className="p-2.5 bg-blue-950/40 border border-blue-800/60 rounded-lg flex items-center justify-between text-xs">
                 <div>
@@ -263,7 +264,7 @@ export default function OrderModal({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 pt-4 pb-0 space-y-3">
           {errorMsg && (
             <div className="p-3 bg-rose-950/60 border border-rose-800 text-rose-300 text-xs rounded-lg flex items-start gap-2">
               <ShieldAlert size={16} className="shrink-0 mt-0.5" />
@@ -520,7 +521,8 @@ export default function OrderModal({
             </div>
           </div>
 
-          {/* Submit Button */}
+          {/* Submit Button (sticks to the bottom of the box while the form scrolls) */}
+          <div className="sticky bottom-0 -mx-5 px-5 pt-2 pb-4 bg-slate-900">
           <button
             type="submit"
             disabled={loading}
@@ -532,6 +534,7 @@ export default function OrderModal({
           >
             {loading ? 'PLACING ORDER...' : `${isGtt ? 'CREATE GTT · ' : variety === 'AMO' ? 'PLACE AMO · ' : ''}${orderType} ${quantity} ${symbol}${orderCategory === 'MARKET' && !isGtt ? ' @ MARKET' : ` @ ₹${(execPrice || 0).toFixed(2)}`}`}
           </button>
+          </div>
         </form>
       </div>
     </div>
