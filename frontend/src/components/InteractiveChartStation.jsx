@@ -23,10 +23,11 @@ import { calculateEMA, calculateRSI, calculateSessionVWAP, calculateBollinger, c
 const DEFAULT_IND = {
   ema: [9, 21, 50], rsi: 14, bb: { period: 20, mult: 2 }, st: { period: 10, mult: 3 }, macd: { fast: 12, slow: 26, signal: 9 },
   // TradingView-style Volume indicator options
-  vol: { ma: 20, showMA: false, prevClose: false, up: '#089981', down: '#f23645', opacity: 35, maColor: '#2962ff', height: 15, labels: true },
+  // v: bump when the defaults change so saved settings from an older version are replaced
+  vol: { v: 2, ma: 20, showMA: false, prevClose: false, up: '#089981', down: '#f23645', opacity: 60, maColor: '#2962ff', height: 28, labels: true },
 };
 const loadInd = () => {
-  try { const v = JSON.parse(localStorage.getItem('stockgpt_indicators') || '{}'); return { ...DEFAULT_IND, ...v, ema: v.ema || DEFAULT_IND.ema, bb: { ...DEFAULT_IND.bb, ...v.bb }, st: { ...DEFAULT_IND.st, ...v.st }, macd: { ...DEFAULT_IND.macd, ...v.macd }, vol: { ...DEFAULT_IND.vol, ...v.vol } }; } catch { return DEFAULT_IND; }
+  try { const v = JSON.parse(localStorage.getItem('stockgpt_indicators') || '{}'); return { ...DEFAULT_IND, ...v, ema: v.ema || DEFAULT_IND.ema, bb: { ...DEFAULT_IND.bb, ...v.bb }, st: { ...DEFAULT_IND.st, ...v.st }, macd: { ...DEFAULT_IND.macd, ...v.macd }, vol: v.vol?.v === DEFAULT_IND.vol.v ? { ...DEFAULT_IND.vol, ...v.vol } : DEFAULT_IND.vol }; } catch { return DEFAULT_IND; }
 };
 import { useTheme, getTheme, CHART_THEMES } from '../theme';
 
@@ -684,7 +685,7 @@ function InteractiveChartStation({
     const vo = ind.vol || DEFAULT_IND.vol;
     const showVolume = showVOL && uniqueCandles.some((c) => (c.volume || 0) > 0);
     if (volumeSeriesRef.current) {
-      const alpha = Math.min(100, Math.max(5, Number(vo.opacity) || 35)) / 100;
+      const alpha = Math.min(100, Math.max(5, Number(vo.opacity) || 60)) / 100;
       const upC = hexToRgba(vo.up, alpha);
       const downC = hexToRgba(vo.down, alpha);
       volumeSeriesRef.current.applyOptions({ visible: showVolume, lastValueVisible: !!vo.labels, priceLineVisible: false });
@@ -692,7 +693,7 @@ function InteractiveChartStation({
         const ref = vo.prevClose && i > 0 ? uniqueCandles[i - 1].close : c.open;
         return { time: c.time, value: c.volume || 0, color: c.close >= ref ? upC : downC };
       }) : []);
-      const h = Math.min(60, Math.max(5, Number(vo.height) || 15)) / 100;
+      const h = Math.min(60, Math.max(5, Number(vo.height) || 28)) / 100;
       volumeSeriesRef.current.priceScale().applyOptions({ scaleMargins: { top: 1 - h, bottom: 0 } });
     }
     if (volumeMaRef.current) {
