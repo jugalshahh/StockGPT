@@ -254,7 +254,8 @@ def total_fno_margin(sess: Session, user_id: int) -> float:
 def place(sess: Session, user, underlying: str, expiry: str, strike: float, opt: str, side: str, lots: int,
           product: str = "NRML", force_open: bool = False) -> Dict[str, Any]:
     from engine import PaperTradingEngine
-    from models import FnoPosition, FnoTrade
+    from models import FnoPosition, FnoTrade, lock_user
+    user = lock_user(sess, user.id) or user   # row lock so concurrent cash updates can't clash
     underlying, opt, side = underlying.upper(), opt.upper(), side.upper()
     if opt not in ("CE", "PE") or side not in ("BUY", "SELL"):
         raise FnoError("Option type must be CE/PE and side BUY/SELL.")
@@ -369,7 +370,7 @@ def positions(sess: Session, user_id: int) -> Dict[str, Any]:
 
 def settle_expired(sess: Session, user_id: Optional[int] = None) -> int:
     """Cash-settles every option whose expiry has passed (after 15:30 on expiry day) at the underlying's close."""
-    from models import FnoPosition, FnoTrade, User
+    from models import FnoPosition, FnoTrade, User, lock_user
     now = market_clock.now_ist()
     q = select(FnoPosition).where(FnoPosition.quantity != 0)
     if user_id:
@@ -384,7 +385,7 @@ def settle_expired(sess: Session, user_id: Optional[int] = None) -> int:
             continue
         intrinsic = max(0.0, spot - p.strike) if p.opt_type == "CE" else max(0.0, p.strike - spot)
         units = abs(p.quantity)
-        user = sess.get(User, p.user_id)
+        user = lock_user(sess, p.user_id)
         stt = round(intrinsic * units * 0.00125, 2) if (p.quantity > 0 and intrinsic > 0) else 0.0
         cash = intrinsic * p.quantity - stt               # long receives, short pays
         realized = (intrinsic - p.avg_price) * p.quantity - stt
