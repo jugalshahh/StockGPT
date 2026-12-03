@@ -32,6 +32,7 @@ import PositionsPanel from './components/PositionsPanel';
 import StockSearchAutocomplete from './components/StockSearchAutocomplete';
 import AuthModal from './components/AuthModal';
 import CriticalNewsMarquee from './components/CriticalNewsMarquee';
+import MarketTickerTape from './components/MarketTickerTape';
 import NewsDetailModal from './components/NewsDetailModal';
 import ServerStatusBanner from './components/ServerStatusBanner';
 import { API_BASE_URL, WS_BASE_URL } from './config';
@@ -870,6 +871,9 @@ export default function App() {
           )}
         </div>
       </header>
+
+      {/* Live watchlist ticker tape (display only) */}
+      <MarketTickerTape watchlist={watchlist} ticks={ticks} onSelectSymbol={cbSelectSymbol} />
 
       {/* Top Critical Breaking News Marquee */}
       <CriticalNewsMarquee
