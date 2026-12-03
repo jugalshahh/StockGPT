@@ -7,7 +7,7 @@ import secrets
 from datetime import timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
@@ -21,7 +21,7 @@ from indices import INDICES, NOT_TRADABLE_MSG, is_index, resolve_index
 from market_data import market_data
 from models import (
     CashLedger, Order, OrderCategory, OrderProduct, OrderStatus, OrderType, Position, SavedStrategy, Trade,
-    TradeJournal, User, WatchlistItem, engine, get_utc_now,
+    TradeJournal, User, WatchlistItem, engine, get_utc_now, lock_user,
 )
 
 logger = logging.getLogger("stockgpt.account")
@@ -208,8 +208,37 @@ def signup(req: SignUpRequest, session: Session = Depends(get_session)):
     return {"status": "SUCCESS", "message": "User registered successfully", "user": user_payload(user, create_token(user))}
 
 
+# Simple in-memory brute-force guard: per (username, client IP), max failures in a rolling window
+_LOGIN_MAX_FAILURES = 8
+_LOGIN_WINDOW_SECONDS = 15 * 60
+_login_failures: Dict[tuple, List[float]] = {}
+
+
+def _login_key(req: LoginRequest, request: Request) -> tuple:
+    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    ip = fwd or (request.client.host if request.client else "?")
+    return ((req.username or "").strip().lower(), ip)
+
+
+def _recent_failures(key: tuple) -> List[float]:
+    import time as _t
+    cutoff = _t.time() - _LOGIN_WINDOW_SECONDS
+    recent = [t for t in _login_failures.get(key, []) if t > cutoff]
+    if recent:
+        _login_failures[key] = recent
+    else:
+        _login_failures.pop(key, None)
+    return recent
+
+
 @router.post("/api/auth/login")
-def login(req: LoginRequest, session: Session = Depends(get_session)):
+def login(req: LoginRequest, request: Request, session: Session = Depends(get_session)):
+    import time as _t
+    key = _login_key(req, request)
+    if len(_recent_failures(key)) >= _LOGIN_MAX_FAILURES:
+        raise HTTPException(status_code=429, detail="Too many failed login attempts. Please wait 15 minutes and try again.")
+    if len(_login_failures) > 50_000:          # keep memory bounded
+        _login_failures.clear()
     user = find_user_by_username(session, req.username)
     if not user or user.is_guest or not user.password_hash:
         # Availability is already public via /check-username, so saying "no such account" leaks nothing new -
@@ -220,7 +249,9 @@ def login(req: LoginRequest, session: Session = Depends(get_session)):
                 "please sign up again." if storage_is_temporary() else " Please check the spelling or sign up.")
         raise HTTPException(status_code=401, detail=msg)
     if not verify_password(req.password, user):
+        _login_failures.setdefault(key, []).append(_t.time())
         raise HTTPException(status_code=401, detail="Incorrect password for this username.")
+    _login_failures.pop(key, None)
     if needs_rehash(user):
         user.password_hash = hash_password(req.password)  # silently upgrade legacy sha256 hashes
         user.salt = None
@@ -578,6 +609,7 @@ def add_funds(req: AddFundsRequest, user: User = Depends(get_current_user), sess
     """Tops up virtual cash. Trades, positions, orders and journal are untouched; the deposit is added to the
     account's capital too, so P&L and returns stay honest (a deposit is never counted as profit)."""
     amount = round(float(req.amount or 0), 2)
+    user = lock_user(session, user.id) or user   # row lock so a concurrent fill can't overwrite the top-up
     if amount < 1000:
         raise HTTPException(status_code=400, detail="Minimum top-up is ₹1,000.")
     if amount > MAX_DEPOSIT:
