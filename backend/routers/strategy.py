@@ -1,5 +1,6 @@
 """Strategy Lab API: catalogue, validation, backtests and saved strategies."""
 import json
+import threading
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,6 +13,9 @@ from strategy import service
 from strategy.sandbox import StrategyCodeError, validate_code
 
 router = APIRouter()
+
+# Each backtest can fetch data and run a user script (up to 20 s / 2 GB): cap how many run at once
+_BACKTEST_SLOTS = threading.BoundedSemaphore(3)
 
 
 class BacktestRequest(BaseModel):
@@ -61,6 +65,8 @@ def run_backtest(req: BacktestRequest):
         preset = req.strategy  # old clients
     if req.initial_capital and "initial_capital" not in settings:
         settings["initial_capital"] = req.initial_capital
+    if not _BACKTEST_SLOTS.acquire(timeout=30):
+        raise HTTPException(status_code=429, detail="The backtest server is busy right now. Please try again in a moment.")
     try:
         data = service.run(
             symbol=req.symbol, interval=req.interval, period=req.period, mode=mode, preset=preset,
@@ -72,6 +78,8 @@ def run_backtest(req: BacktestRequest):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Backtest failed: {e}")
+    finally:
+        _BACKTEST_SLOTS.release()
 
 
 @router.post("/api/backtest/validate")
