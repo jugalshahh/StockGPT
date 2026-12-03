@@ -48,10 +48,10 @@ export function useTheme() {
 // Colours for canvas-drawn charts (lightweight-charts can't read CSS classes)
 export const CHART_THEMES = {
   dark: {
-    background: '#121721',
-    subBackground: '#0e131d',
+    background: 'rgba(10, 16, 30, 0.55)',
+    subBackground: 'rgba(8, 13, 25, 0.6)',
     text: '#94a3b8',
-    grid: '#1e293b',
+    grid: 'rgba(99, 120, 170, 0.12)',
     crosshair: '#475569',
     border: '#334155',
     midLine: '#64748b',

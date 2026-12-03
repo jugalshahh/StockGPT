@@ -1,0 +1,321 @@
+/* ==========================================================================
+   StockGPT "living market" theme (dark mode)
+   Presentation only: colour tokens, backgrounds, glows and motion.
+   No layout or behaviour changes. Light mode keeps its existing look.
+   ========================================================================== */
+
+html:not(.light) {
+  /* Deep-navy glass surfaces, translucent so the living backdrop shows through */
+  --color-dark-950: rgb(4 7 15 / 0.85);
+  --color-dark-900: rgb(6 10 20 / 0.62);
+  --color-dark-800: rgb(12 18 34 / 0.58);
+  --color-dark-700: rgb(24 34 58 / 0.80);
+  --color-dark-600: rgb(34 46 74 / 0.92);
+  --color-slate-800: oklch(29% 0.045 258);
+  --color-slate-700: oklch(37% 0.05 258);
+
+  --mk-up: #22e3a0;
+  --mk-down: #ff4d6d;
+  --mk-cyan: #22d3ee;
+  --mk-violet: #a78bfa;
+  --mk-gold: #fbbf24;
+
+  --app-bg: #050912;
+  --scroll-track: transparent;
+  --scroll-thumb: #22304d;
+  --scroll-thumb-hover: #34507a;
+}
+
+/* ---------- Living backdrop: drifting market aurora + trading-floor grid ---------- */
+html:not(.light) body {
+  background:
+    radial-gradient(1200px 700px at 12% -10%, rgb(16 185 129 / 0.16), transparent 60%),
+    radial-gradient(1000px 700px at 100% 0%, rgb(99 102 241 / 0.18), transparent 60%),
+    radial-gradient(900px 600px at 50% 110%, rgb(244 63 94 / 0.12), transparent 60%),
+    #050912;
+}
+html:not(.light) body::before {
+  content: "";
+  position: fixed;
+  inset: -20%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(35% 30% at 18% 30%, rgb(34 227 160 / 0.22), transparent 70%),
+    radial-gradient(30% 28% at 82% 22%, rgb(34 211 238 / 0.20), transparent 70%),
+    radial-gradient(32% 30% at 60% 82%, rgb(167 139 250 / 0.22), transparent 70%),
+    radial-gradient(25% 25% at 22% 88%, rgb(255 77 109 / 0.18), transparent 70%),
+    radial-gradient(20% 20% at 92% 70%, rgb(251 191 36 / 0.12), transparent 70%);
+  animation: mk-aurora 28s ease-in-out infinite alternate;
+  will-change: transform;
+}
+html:not(.light) body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgb(148 163 184 / 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(148 163 184 / 0.045) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse at 50% 40%, #000 30%, transparent 85%);
+  animation: mk-grid 60s linear infinite;
+}
+html:not(.light) #root > .h-screen {
+  background: transparent;
+}
+@keyframes mk-aurora {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+  50%  { transform: translate3d(4%, -3%, 0) rotate(8deg) scale(1.08); }
+  100% { transform: translate3d(-4%, 3%, 0) rotate(-6deg) scale(1.02); }
+}
+@keyframes mk-grid {
+  to { background-position: 44px 44px, 44px 44px; }
+}
+
+/* ---------- Header: glass bar with a flowing "market pulse" line ---------- */
+html:not(.light) header.phone-header {
+  position: relative;
+  background: linear-gradient(90deg, rgb(10 16 32 / 0.92), rgb(14 22 44 / 0.88) 50%, rgb(10 16 32 / 0.92));
+  backdrop-filter: blur(14px) saturate(140%);
+  border-bottom-color: transparent;
+}
+html:not(.light) header.phone-header::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--mk-up), var(--mk-cyan), var(--mk-violet), var(--mk-down), var(--mk-gold), var(--mk-up));
+  background-size: 300% 100%;
+  animation: mk-flow 8s linear infinite;
+  opacity: 0.85;
+  box-shadow: 0 0 12px rgb(34 211 238 / 0.45);
+}
+@keyframes mk-flow {
+  to { background-position: 300% 0; }
+}
+
+/* Brand mark: gradient tile that breathes; wordmark in a gradient */
+html:not(.light) header.phone-header .bg-blue-600.rounded-lg {
+  background: linear-gradient(135deg, #10b981, #06b6d4 50%, #6366f1);
+  animation: mk-breathe 4s ease-in-out infinite;
+}
+@keyframes mk-breathe {
+  0%, 100% { box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08) inset, 0 6px 18px -6px rgb(16 185 129 / 0.6); }
+  50%      { box-shadow: 0 0 0 1px rgb(255 255 255 / 0.12) inset, 0 6px 26px -2px rgb(99 102 241 / 0.75); }
+}
+html:not(.light) header.phone-header .tracking-tight.text-white {
+  background: linear-gradient(90deg, #ffffff, #a5f3fc 60%, #c4b5fd);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  letter-spacing: 0.04em;
+}
+
+/* Live status dot gets a radar ring */
+html:not(.light) .animate-pulse.rounded-full.bg-emerald-500 {
+  animation: mk-radar 1.8s ease-out infinite;
+}
+@keyframes mk-radar {
+  0%   { box-shadow: 0 0 0 0 rgb(34 227 160 / 0.55); }
+  100% { box-shadow: 0 0 0 8px rgb(34 227 160 / 0); }
+}
+
+/* ---------- Panels: each area has its own accent colour ---------- */
+/* Chart toolbar: cyan */
+html:not(.light) .phone-wrap.h-12 {
+  background: linear-gradient(90deg, rgb(34 211 238 / 0.10), rgb(12 18 34 / 0.55) 35%, rgb(99 102 241 / 0.10));
+  border-bottom-color: rgb(34 211 238 / 0.25);
+}
+/* Positions / orders panel: emerald */
+html:not(.light) .flex.flex-col.h-full.bg-dark-800.border-t {
+  border-top: 1px solid rgb(34 227 160 / 0.35);
+  background: linear-gradient(180deg, rgb(16 185 129 / 0.08), rgb(12 18 34 / 0.55) 120px);
+}
+/* Watchlist sidebar: violet */
+html:not(.light) .shrink-0.h-full.border-l.bg-dark-800 {
+  border-left-color: rgb(167 139 250 / 0.35);
+  background: linear-gradient(180deg, rgb(139 92 246 / 0.12), rgb(12 18 34 / 0.40) 220px);
+}
+html:not(.light) .shrink-0.h-full.border-l.bg-dark-800 > .bg-dark-800 {
+  background: transparent;
+}
+/* Tool rail: each tool keeps its own colour */
+html:not(.light) nav.w-12 {
+  background: linear-gradient(180deg, rgb(99 102 241 / 0.14), rgb(6 10 20 / 0.6) 40%, rgb(16 185 129 / 0.10));
+}
+html:not(.light) nav.w-12 button[class*="hover:text-indigo-300"]  { color: #a5b4fc; }
+html:not(.light) nav.w-12 button[class*="hover:text-violet-300"]  { color: #c4b5fd; }
+html:not(.light) nav.w-12 button[class*="hover:text-emerald-300"] { color: #6ee7b7; }
+html:not(.light) nav.w-12 button[class*="hover:text-sky-300"]     { color: #7dd3fc; }
+html:not(.light) nav.w-12 button[class*="hover:text-cyan-300"]    { color: #67e8f9; }
+html:not(.light) nav.w-12 button:hover {
+  box-shadow: 0 0 16px -4px currentColor;
+}
+/* Breaking-news strip: red to gold */
+html:not(.light) .h-8.border-b.border-rose-900\/40 {
+  background: linear-gradient(90deg, rgb(244 63 94 / 0.16), rgb(6 10 20 / 0.7) 30%, rgb(6 10 20 / 0.7) 70%, rgb(251 191 36 / 0.10));
+}
+/* Resize handles */
+html:not(.light) :is(.cursor-row-resize, .cursor-col-resize) {
+  background: linear-gradient(90deg, rgb(34 211 238 / 0.15), rgb(167 139 250 / 0.15));
+}
+
+/* ---------- Up / down colours glow like a trading screen ---------- */
+html:not(.light) .text-trade-green {
+  color: var(--mk-up);
+  text-shadow: 0 0 10px rgb(34 227 160 / 0.4);
+}
+html:not(.light) .text-trade-red {
+  color: var(--mk-down);
+  text-shadow: 0 0 10px rgb(255 77 109 / 0.4);
+}
+html:not(.light) :is(.text-emerald-400, .text-emerald-300, .text-trade-greenLight, .text-green-400) {
+  text-shadow: 0 0 10px rgb(34 227 160 / 0.35);
+}
+html:not(.light) :is(.text-rose-400, .text-rose-300, .text-red-400, .text-trade-redLight) {
+  text-shadow: 0 0 10px rgb(255 77 109 / 0.35);
+}
+
+/* Watchlist rows tint with the day's move; live accent rail on hover */
+html:not(.light) .cursor-pointer.group {
+  transition: box-shadow 0.2s ease, background-color 0.2s ease;
+}
+html:not(.light) .cursor-pointer.group:has(.text-trade-green) {
+  background-image: linear-gradient(270deg, rgb(34 227 160 / 0.10), transparent 60%);
+}
+html:not(.light) .cursor-pointer.group:has(.text-trade-red) {
+  background-image: linear-gradient(270deg, rgb(255 77 109 / 0.10), transparent 60%);
+}
+html:not(.light) .cursor-pointer.group:hover {
+  box-shadow: inset 3px 0 0 var(--mk-cyan), inset 40px 0 40px -40px rgb(34 211 238 / 0.25);
+}
+
+/* ---------- Primary actions ---------- */
+html:not(.light) button.bg-trade-green {
+  background-image: linear-gradient(135deg, #10b981, #059669 55%, #0d9488);
+  box-shadow: 0 6px 20px -6px rgb(16 185 129 / 0.75), inset 0 1px 0 rgb(255 255 255 / 0.18);
+}
+html:not(.light) button.bg-trade-red {
+  background-image: linear-gradient(135deg, #fb7185, #e11d48 55%, #be123c);
+  box-shadow: 0 6px 20px -6px rgb(244 63 94 / 0.75), inset 0 1px 0 rgb(255 255 255 / 0.18);
+}
+html:not(.light) :is(button.bg-trade-green, button.bg-trade-red) {
+  position: relative;
+  overflow: hidden;
+}
+html:not(.light) :is(button.bg-trade-green, button.bg-trade-red)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.28) 50%, transparent 70%);
+  transform: translateX(-120%);
+  animation: mk-shine 5s ease-in-out infinite;
+}
+@keyframes mk-shine {
+  0%, 70% { transform: translateX(-120%); }
+  100%    { transform: translateX(120%); }
+}
+html:not(.light) :is(button.bg-trade-green, button.bg-trade-red):hover:not(:disabled) {
+  filter: brightness(1.12) saturate(1.1);
+  transform: translateY(-1px);
+}
+/* Selected pills / primary buttons: electric blue to violet */
+html:not(.light) .bg-blue-600 {
+  background-image: linear-gradient(135deg, #3b82f6, #6366f1 60%, #8b5cf6);
+  box-shadow: 0 4px 16px -6px rgb(99 102 241 / 0.8);
+}
+/* Active tab underline glows */
+html:not(.light) .border-b-2.border-blue-500 {
+  border-image: linear-gradient(90deg, var(--mk-cyan), var(--mk-violet)) 1;
+  text-shadow: 0 0 12px rgb(96 165 250 / 0.5);
+}
+/* Inputs: soft focus glow */
+html:not(.light) :is(input, textarea, select):focus {
+  box-shadow: 0 0 0 1px rgb(34 211 238 / 0.55), 0 0 18px -4px rgb(34 211 238 / 0.5);
+}
+
+/* ---------- Live ticker tape (MarketTickerTape.jsx), both themes ---------- */
+.mk-tape {
+  position: relative;
+  height: 26px;
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--color-slate-800);
+  background: var(--color-dark-900);
+  mask-image: linear-gradient(90deg, transparent, #000 4%, #000 96%, transparent);
+}
+html:not(.light) .mk-tape {
+  background: linear-gradient(90deg, rgb(16 185 129 / 0.10), rgb(6 10 20 / 0.75) 25%, rgb(6 10 20 / 0.75) 75%, rgb(99 102 241 / 0.12));
+  border-bottom-color: rgb(99 102 241 / 0.22);
+}
+.mk-tape-track {
+  display: flex;
+  width: max-content;
+  animation: mk-tape var(--mk-tape-duration, 40s) linear infinite;
+}
+.mk-tape:hover .mk-tape-track {
+  animation-play-state: paused;
+}
+.mk-tape-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.mk-tape-item:hover .mk-tape-sym {
+  text-decoration: underline;
+}
+.mk-tape-sym {
+  font-weight: 700;
+  color: var(--color-slate-200);
+}
+.mk-tape-px {
+  color: var(--color-slate-300);
+}
+.mk-tape-up   { color: var(--color-emerald-500); }
+.mk-tape-down { color: var(--color-rose-500); }
+html:not(.light) .mk-tape-up   { color: var(--mk-up);   text-shadow: 0 0 8px rgb(34 227 160 / 0.45); }
+html:not(.light) .mk-tape-down { color: var(--mk-down); text-shadow: 0 0 8px rgb(255 77 109 / 0.45); }
+.mk-tape-sep {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--color-slate-600);
+  opacity: 0.6;
+}
+@keyframes mk-tape {
+  to { transform: translateX(-50%); }
+}
+
+/* Respect users who turn motion off */
+@media (prefers-reduced-motion: reduce) {
+  html:not(.light) body::before,
+  html:not(.light) body::after,
+  html:not(.light) header.phone-header::after,
+  html:not(.light) header.phone-header .bg-blue-600.rounded-lg,
+  html:not(.light) :is(button.bg-trade-green, button.bg-trade-red)::after,
+  html:not(.light) .animate-pulse.rounded-full.bg-emerald-500,
+  .mk-tape-track {
+    animation: none !important;
+  }
+}
+
+/* Gradient buttons still react on hover */
+html:not(.light) .bg-blue-600:hover {
+  filter: brightness(1.12);
+}

@@ -1,8 +1,10 @@
 import React from 'react';
 
-/** Editable indicator parameters (EMA lengths, RSI, Supertrend, Bollinger Bands, MACD). */
+/** Editable indicator parameters (EMA lengths, RSI, Supertrend, Bollinger Bands, MACD, Volume). */
 export default function IndicatorSettings({ ind, setInd, defaults }) {
   const DEFAULT_IND = defaults;
+  const vol = { ...DEFAULT_IND.vol, ...ind.vol };
+  const setVol = (key, value) => setInd((p) => ({ ...p, vol: { ...DEFAULT_IND.vol, ...p.vol, [key]: value } }));
   return (
     <div className="absolute left-0 top-7 z-40 w-72 bg-dark-800 border border-slate-700 rounded-xl shadow-2xl p-3 text-[11px] space-y-2" onMouseDown={(e) => e.stopPropagation()}>
                   <div className="flex items-center justify-between">
@@ -30,6 +32,36 @@ export default function IndicatorSettings({ ind, setInd, defaults }) {
                       </div>
                     </div>
                   ))}
+                  <div>
+                    <div className="text-slate-400 font-semibold mb-1">Volume</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[['MA length', 'ma', 1, 500], ['Opacity %', 'opacity', 5, 100], ['Height %', 'height', 5, 60]].map(([label, key, min, max]) => (
+                        <label key={key} className="block">
+                          <span className="text-[9px] text-slate-500">{label}</span>
+                          <input type="number" value={vol[key]} min={min} max={max} step={1}
+                            onChange={(e) => { const n = Math.round(Number(e.target.value)); if (Number.isFinite(n) && n >= min && n <= max) setVol(key, n); }}
+                            className="w-full bg-dark-900 border border-slate-700 rounded px-1.5 py-1 text-white font-mono focus:outline-none focus:border-blue-500" />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+                      {[['Growing', 'up'], ['Falling', 'down'], ['MA colour', 'maColor']].map(([label, key]) => (
+                        <label key={key} className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="color" value={vol[key]} onChange={(e) => setVol(key, e.target.value)}
+                            className="w-6 h-6 bg-transparent border border-slate-700 rounded cursor-pointer p-0" />
+                          <span className="text-[9px] text-slate-500">{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                    <div className="mt-1.5 space-y-1">
+                      {[['showMA', 'Show volume moving average'], ['prevClose', 'Colour bars by previous close'], ['labels', 'Value labels on price scale']].map(([key, label]) => (
+                        <label key={key} className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                          <input type="checkbox" checked={!!vol[key]} onChange={(e) => setVol(key, e.target.checked)} className="accent-teal-500" />
+                          {label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
                   <p className="text-[9px] text-slate-500">Saved on this device. Formulas match TradingView/Kite (Supertrend on Wilder ATR, BB on population std-dev, session-reset VWAP).</p>
                 </div>
   );

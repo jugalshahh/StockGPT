@@ -20,14 +20,39 @@ import {
 } from 'lucide-react';
 import { calculateEMA, calculateRSI, calculateSessionVWAP, calculateBollinger, calculateMACD, calculateSupertrend, padToCandles } from '../utils/indicators';
 
-const DEFAULT_IND = { ema: [9, 21, 50], rsi: 14, bb: { period: 20, mult: 2 }, st: { period: 10, mult: 3 }, macd: { fast: 12, slow: 26, signal: 9 } };
+const DEFAULT_IND = {
+  ema: [9, 21, 50], rsi: 14, bb: { period: 20, mult: 2 }, st: { period: 10, mult: 3 }, macd: { fast: 12, slow: 26, signal: 9 },
+  // TradingView-style Volume indicator options
+  // v: bump when the defaults change so saved settings from an older version are replaced
+  vol: { v: 2, ma: 20, showMA: false, prevClose: false, up: '#089981', down: '#f23645', opacity: 60, maColor: '#2962ff', height: 28, labels: true },
+};
 const loadInd = () => {
-  try { const v = JSON.parse(localStorage.getItem('stockgpt_indicators') || '{}'); return { ...DEFAULT_IND, ...v, ema: v.ema || DEFAULT_IND.ema, bb: { ...DEFAULT_IND.bb, ...v.bb }, st: { ...DEFAULT_IND.st, ...v.st }, macd: { ...DEFAULT_IND.macd, ...v.macd } }; } catch { return DEFAULT_IND; }
+  try { const v = JSON.parse(localStorage.getItem('stockgpt_indicators') || '{}'); return { ...DEFAULT_IND, ...v, ema: v.ema || DEFAULT_IND.ema, bb: { ...DEFAULT_IND.bb, ...v.bb }, st: { ...DEFAULT_IND.st, ...v.st }, macd: { ...DEFAULT_IND.macd, ...v.macd }, vol: v.vol?.v === DEFAULT_IND.vol.v ? { ...DEFAULT_IND.vol, ...v.vol } : DEFAULT_IND.vol }; } catch { return DEFAULT_IND; }
 };
 import { useTheme, getTheme, CHART_THEMES } from '../theme';
 
 import { TradingViewDrawingsPlugin, makeTimeMapper, resolveDrawing, logicalToPixel } from './chart/drawingsPlugin';
 import IndicatorSettings from './chart/IndicatorSettings';
+
+// Volume indicator helpers
+const hexToRgba = (hex, a) => {
+  const h = String(hex || '').replace('#', '');
+  const full = h.length === 3 ? h.split('').map((x) => x + x).join('') : h;
+  const n = parseInt(full, 16);
+  if (full.length !== 6 || Number.isNaN(n)) return `rgba(128, 128, 128, ${a})`;
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+};
+const volumeSMA = (candles, len) => {
+  const out = [];
+  let sum = 0;
+  for (let i = 0; i < candles.length; i++) {
+    sum += candles[i].volume || 0;
+    if (i >= len) sum -= candles[i - len].volume || 0;
+    if (i >= len - 1) out.push({ time: candles[i].time, value: sum / len });
+  }
+  return out;
+};
+const VOL_FMT = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 2 });
 
 // ==================== MAIN COMPONENT ====================
 
@@ -53,6 +78,7 @@ function InteractiveChartStation({
   const chartRef = useRef(null);
   const candleSeriesRef = useRef(null);
   const volumeSeriesRef = useRef(null);
+  const volumeMaRef = useRef(null);
   const ema9SeriesRef = useRef(null);
   const ema21SeriesRef = useRef(null);
   const ema50SeriesRef = useRef(null);
@@ -85,6 +111,7 @@ function InteractiveChartStation({
   const [showEMA21, setShowEMA21] = useState(true);
   const [showEMA50, setShowEMA50] = useState(false);
   const [showVWAP, setShowVWAP] = useState(true);
+  const [showVOL, setShowVOL] = useState(true);
   const candlesHaveVolume = useMemo(() => (candles || []).some((c) => (c.volume || 0) > 0), [candles]);
   const [showRSI, setShowRSI] = useState(false);
   const [showBB, setShowBB] = useState(false);
@@ -369,6 +396,11 @@ function InteractiveChartStation({
       priceScaleId: '',
       scaleMargins: { top: 0.85, bottom: 0 },
     });
+    // Volume moving average shares the volume overlay scale
+    const volMa = chart.addSeries(LineSeries, {
+      priceScaleId: '', color: '#2962ff', lineWidth: 1, priceLineVisible: false, lastValueVisible: false,
+      crosshairMarkerVisible: false, visible: false, title: 'Vol MA',
+    });
 
     // Indicators Lines
     const ema9 = chart.addSeries(LineSeries, { color: ct.ema9, lineWidth: 1.5, title: 'EMA 9' });
@@ -394,6 +426,7 @@ function InteractiveChartStation({
     candleSeriesRef.current = candleSeries;
     markersApiRef.current = null; // markers attach to this new series on the next marker update
     volumeSeriesRef.current = volumeSeries;
+    volumeMaRef.current = volMa;
     ema9SeriesRef.current = ema9;
     ema21SeriesRef.current = ema21;
     ema50SeriesRef.current = ema50;
@@ -436,6 +469,7 @@ function InteractiveChartStation({
           change,
           changePct,
           timeStr,
+          volume: param.seriesData.get(volumeSeries)?.value,
         });
       } else {
         setHoveredCandle(null);
@@ -646,14 +680,26 @@ function InteractiveChartStation({
     gaps.sort((a, b) => a - b);
     dataStepRef.current = gaps.length >= 3 ? gaps[Math.floor(gaps.length / 4)] : 0;
 
-    // Volume Series
+    // Volume indicator (TradingView-style: toggle, MA, colours, opacity, height, labels).
+    // Indices report no volume, so the bars are hidden for them.
+    const vo = ind.vol || DEFAULT_IND.vol;
+    const showVolume = showVOL && uniqueCandles.some((c) => (c.volume || 0) > 0);
     if (volumeSeriesRef.current) {
-      const volumeData = uniqueCandles.map((c) => ({
-        time: c.time,
-        value: c.volume || 1000,
-        color: c.close >= c.open ? 'rgba(8, 153, 129, 0.35)' : 'rgba(242, 54, 69, 0.35)',
-      }));
-      volumeSeriesRef.current.setData(volumeData);
+      const alpha = Math.min(100, Math.max(5, Number(vo.opacity) || 60)) / 100;
+      const upC = hexToRgba(vo.up, alpha);
+      const downC = hexToRgba(vo.down, alpha);
+      volumeSeriesRef.current.applyOptions({ visible: showVolume, lastValueVisible: !!vo.labels, priceLineVisible: false });
+      volumeSeriesRef.current.setData(showVolume ? uniqueCandles.map((c, i) => {
+        const ref = vo.prevClose && i > 0 ? uniqueCandles[i - 1].close : c.open;
+        return { time: c.time, value: c.volume || 0, color: c.close >= ref ? upC : downC };
+      }) : []);
+      const h = Math.min(60, Math.max(5, Number(vo.height) || 28)) / 100;
+      volumeSeriesRef.current.priceScale().applyOptions({ scaleMargins: { top: 1 - h, bottom: 0 } });
+    }
+    if (volumeMaRef.current) {
+      const showMa = showVolume && !!vo.showMA;
+      volumeMaRef.current.applyOptions({ visible: showMa, color: vo.maColor, title: `Vol MA ${vo.ma}`, lastValueVisible: showMa && !!vo.labels });
+      volumeMaRef.current.setData(showMa ? volumeSMA(uniqueCandles, Math.max(1, Math.round(vo.ma) || 20)) : []);
     }
 
     // EMAs. A hidden series must be EMPTIED, not just hidden: the chart's time axis is the union of every series'
@@ -717,7 +763,7 @@ function InteractiveChartStation({
       hasFittedRef.current = true;
     }
     pluginRef.current?.requestUpdate();
-  }, [candles, showEMA9, showEMA21, showEMA50, showVWAP, showRSI, showBB, showST, showMACD, ind]);
+  }, [candles, showEMA9, showEMA21, showEMA50, showVWAP, showVOL, showRSI, showBB, showST, showMACD, ind]);
 
   // Reset fit flag and re-enable price scale autoScale when symbol changes
   useEffect(() => {
@@ -1209,6 +1255,18 @@ function InteractiveChartStation({
               EMA {ind.ema[2]}
             </button>
 
+            {/* Volume (TradingView-style; options in the settings panel) */}
+            <button
+              onClick={() => setShowVOL(!showVOL)}
+              disabled={!candlesHaveVolume}
+              title={candlesHaveVolume ? `Volume${ind.vol?.showMA ? ` + MA ${ind.vol.ma}` : ''} (options in ⚙)` : 'No volume data for indices'}
+              className={`px-2 py-0.5 rounded text-[11px] font-mono font-medium transition-colors border disabled:opacity-40 disabled:cursor-not-allowed ${
+                showVOL && candlesHaveVolume ? 'bg-teal-950/70 border-teal-500 text-teal-300' : 'bg-dark-800 border-slate-700 text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              VOL
+            </button>
+
             {/* VWAP */}
             <button
               onClick={() => setShowVWAP(!showVWAP)}
@@ -1282,6 +1340,9 @@ function InteractiveChartStation({
               <span className={`font-bold ${hoveredCandle.change >= 0 ? 'text-trade-green' : 'text-trade-red'}`}>
                 {hoveredCandle.change >= 0 ? '+' : ''}{hoveredCandle.change.toFixed(2)} ({hoveredCandle.change >= 0 ? '+' : ''}{hoveredCandle.changePct.toFixed(2)}%)
               </span>
+              {typeof hoveredCandle.volume === 'number' && (
+                <span className="text-slate-400">Vol: <strong className="text-teal-300">{VOL_FMT.format(hoveredCandle.volume)}</strong></span>
+              )}
             </div>
           </div>
         )}

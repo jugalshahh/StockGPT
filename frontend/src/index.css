@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./theme-light.css";
+@import "./market-theme.css";
 
 @theme {
   --color-dark-900: #0b0e14;
