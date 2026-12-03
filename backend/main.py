@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 from fastapi import FastAPI, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+import hmac
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from sqlmodel import Session, select
@@ -30,6 +31,15 @@ from streamer import stream_manager
 from news_service import news_service
 
 logger = logging.getLogger("stockgpt.api")
+
+
+def require_admin(x_admin_token: Optional[str] = Header(default=None)):
+    """Admin endpoints need the ADMIN_TOKEN env var, sent as the X-Admin-Token header. Unset = disabled."""
+    expected = os.environ.get("ADMIN_TOKEN", "")
+    if not expected:
+        raise HTTPException(status_code=403, detail="Admin endpoints are disabled (set ADMIN_TOKEN on the server).")
+    if not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
+        raise HTTPException(status_code=403, detail="Invalid admin token.")
 
 app = FastAPI(title="Indian Market Paper Trading API", version="1.0.0")
 # Candle/screener JSON is 100-500 KB; gzip cuts it ~80% (the chart loads much faster on slow links)
@@ -250,7 +260,7 @@ def get_live_news_feed(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/admin/news/audit")
+@app.get("/api/admin/news/audit", dependencies=[Depends(require_admin)])
 def get_admin_news_audit():
     """Admin quality monitoring endpoint for connectors, deduplication, and quality metrics."""
     try:
@@ -259,7 +269,7 @@ def get_admin_news_audit():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/admin/news/sync")
+@app.post("/api/admin/news/sync", dependencies=[Depends(require_admin)])
 def trigger_news_sync():
     """Manually triggers synchronization across all configured source connectors."""
     try:
@@ -349,7 +359,7 @@ def get_upcoming_earnings():
         threading.Thread(target=_rebuild_earnings_cache, name="earnings-cache", daemon=True).start()
     return _earnings_cache["data"]
 
-@app.get("/api/admin/earnings/audit")
+@app.get("/api/admin/earnings/audit", dependencies=[Depends(require_admin)])
 def get_earnings_audit_metrics():
     """Admin endpoint to monitor earnings pipeline data accuracy, provenance, and sync status."""
     try:
@@ -358,7 +368,7 @@ def get_earnings_audit_metrics():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/admin/earnings/sync")
+@app.post("/api/admin/earnings/sync", dependencies=[Depends(require_admin)])
 def trigger_earnings_sync():
     """Manually triggers synchronization with official exchange event calendars."""
     try:
