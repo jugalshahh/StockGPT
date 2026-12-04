@@ -109,7 +109,7 @@ HELP_DOCS: List[Dict[str, str]] = [
              "trading day (T+1) they settle and move to the Holdings tab. Selling delivery shares charges a ₹15.34 DP "
              "(depository) fee per scrip per day. Money for open buy orders is blocked, so available cash = cash minus "
              "blocked margin (including F&O margin). Short selling equity is not allowed; use options to express a "
-             "bearish view. Weekends are modelled but an exchange holiday calendar is not."},
+             "bearish view. Weekends and NSE trading holidays are modelled."},
     {"title": "F&O options paper trading (option chain, Greeks, payoff)",
      "text": "Press F&O in the header. Pick NIFTY, BANKNIFTY, FINNIFTY or an F&O stock and an expiry (NSE expiries are "
              "Tuesdays; NIFTY has weekly expiries). The option chain shows bid/ask, IV, delta, gamma, theta (per day) and "
@@ -118,8 +118,8 @@ HELP_DOCS: List[Dict[str, str]] = [
              "sell any strike, or use presets (straddle, strangle, bull call spread, iron condor) to build a basket; the "
              "payoff chart shows profit/loss at expiry and today, breakevens, max profit/loss and estimated margin. "
              "Selling options blocks SPAN-style margin (hedged spreads need much less). Orders fill at bid/ask with real "
-             "option charges (₹20/order, 0.1% STT on sell premium). Expired contracts cash-settle at intrinsic value "
-             "(0.125% STT on exercised ITM longs). F&O orders are accepted only in market hours."},
+             "option charges (₹20/order, 0.15% STT on sell premium). Expired contracts cash-settle at intrinsic value "
+             "(0.15% STT on exercised ITM longs). F&O orders are accepted only in market hours."},
     {"title": "Fundamentals and stock screener",
      "text": "Press Screener in the header (or Tools > Screener on a phone). The Screener tab filters the Nifty 500 by "
              "market cap, P/E, forward P/E, P/B, PEG, EV/EBITDA, dividend yield, ROE, ROA, ROCE, net and operating margin, "
@@ -185,7 +185,7 @@ CONCEPT_DOCS: List[Dict[str, str]] = [
      "text": "Win rate is the share of profitable trades. Profit factor = gross profit / gross loss (above 1.5 is good). "
              "Max drawdown is the largest peak-to-trough fall in equity. Sharpe ratio is return per unit of volatility."},
     {"title": "Indian trading charges explained",
-     "text": "STT is Securities Transaction Tax. Exchange transaction charges are 0.00297% of turnover on NSE. SEBI charges "
+     "text": "STT is Securities Transaction Tax. Exchange transaction charges are 0.00307% of turnover on NSE. SEBI charges "
              "₹10 per crore. Stamp duty is 0.015% on delivery buys and 0.003% on intraday buys. GST is 18% on brokerage "
              "plus exchange and SEBI charges. StockGPT applies all of these to every simulated fill."},
     {"title": "What an index is (NIFTY 50, SENSEX, BANK NIFTY)",
