@@ -7,6 +7,7 @@ from market_data import market_data
 from engine import PaperTradingEngine
 
 logger = logging.getLogger("market_streamer")
+MAX_SUBSCRIPTIONS = 200   # per connection: a watchlist, open positions and the chart fit easily
 
 class MarketStreamManager:
     def __init__(self):
@@ -22,10 +23,13 @@ class MarketStreamManager:
         default_syms = {"RELIANCE", "TCS", "HDFCBANK", "INFY"}
         self.active_connections[websocket] = set(default_syms)
         
-        # Send initial quotes immediately upon connection (static snapshot)
-        for sym in default_syms:
-            quote = market_data.get_live_quote(sym, allow_simulation=False)
-            await websocket.send_json({"type": "TICK", "data": quote})
+        # Initial snapshot quotes, fetched in worker threads: a blocking Yahoo call here would freeze the whole
+        # event loop (every other request and live feed) while this client connects
+        quotes = await asyncio.gather(*[asyncio.to_thread(market_data.get_live_quote, sym, False) for sym in default_syms],
+                                      return_exceptions=True)
+        for quote in quotes:
+            if isinstance(quote, dict):
+                await websocket.send_json({"type": "TICK", "data": quote})
 
         # Send market status immediately upon connection
         is_open = market_data.is_market_open()
@@ -57,9 +61,15 @@ class MarketStreamManager:
         if websocket not in self.active_connections:
             return
         current = self.active_connections[websocket]
+        if not isinstance(symbols, list):
+            return
         new_syms = []
-        for s in symbols:
-            clean = market_data._normalize_symbol(str(s))
+        for s in symbols[:MAX_SUBSCRIPTIONS]:
+            if len(current) >= MAX_SUBSCRIPTIONS:   # each symbol is polled every second for every client
+                break
+            if not isinstance(s, str) or not s.strip() or len(s) > 40:
+                continue
+            clean = market_data._normalize_symbol(s)
             if clean and clean not in current:
                 current.add(clean)
                 new_syms.append(clean)
@@ -77,7 +87,7 @@ class MarketStreamManager:
     def unsubscribe(self, websocket: WebSocket, symbols: list):
         if websocket in self.active_connections:
             for s in symbols:
-                clean = s.upper().strip()
+                clean = market_data._normalize_symbol(str(s))   # same normalisation as subscribe()
                 self.active_connections[websocket].discard(clean)
 
     def get_all_active_symbols(self) -> Set[str]:

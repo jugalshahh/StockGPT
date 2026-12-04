@@ -9,8 +9,8 @@ Real NSE premiums differ, especially around events and in illiquid strikes.
 Contract rules
   * Index options: NIFTY weekly (Tuesday) + monthly; BANKNIFTY / FINNIFTY monthly (last Tuesday of the month).
   * Stock options: monthly (last Tuesday); lot size from NSE's ₹15 lakh minimum contract value.
-  * Cash settled at expiry against the closing spot; STT 0.125% on the intrinsic value of exercised long options.
-  * Charges (Zerodha options): ₹20/order, STT 0.1% of premium on sell, NSE 0.03503%, SEBI ₹10/cr,
+  * Cash settled at expiry against the closing spot; STT 0.15% on the intrinsic value of exercised long options.
+  * Charges (Zerodha options, rates from 1 Apr 2026): ₹20/order, STT 0.15% of premium on sell, NSE 0.03553%, SEBI ₹10/cr,
     stamp 0.003% on buy, GST 18% on brokerage + exchange + SEBI.
   * Short options block margin (simplified SPAN + exposure); premium received is credited.
 """
@@ -51,11 +51,18 @@ def _last_tuesday(y: int, m: int) -> date:
     return d
 
 
+def _on_trading_day(d: date) -> date:
+    """An expiry that falls on an exchange holiday moves to the previous trading day (NSE rule)."""
+    while not market_clock.is_trading_day(d):
+        d -= timedelta(days=1)
+    return d
+
+
 def expiries(underlying: str, today: Optional[date] = None) -> List[str]:
     today = today or market_clock.now_ist().date()
     monthly, y, m = [], today.year, today.month
     while len(monthly) < 3:
-        lt = _last_tuesday(y, m)
+        lt = _on_trading_day(_last_tuesday(y, m))
         if lt >= today:
             monthly.append(lt)
         m += 1
@@ -68,7 +75,9 @@ def expiries(underlying: str, today: Optional[date] = None) -> List[str]:
         while d.weekday() != 1:
             d += timedelta(days=1)
         for i in range(4):
-            out.add(d + timedelta(days=7 * i))
+            w = _on_trading_day(d + timedelta(days=7 * i))
+            if w >= today:
+                out.add(w)
     return [d.isoformat() for d in sorted(out)]
 
 
@@ -112,7 +121,7 @@ def underlying_inputs(underlying: str) -> Dict[str, Any]:
     underlying = underlying.upper()
     sym = spot_symbol(underlying)
     q = market_data.get_live_quote(sym)
-    if q.get("price_unavailable"):
+    if q.get("price_unavailable") or q.get("stale"):
         raise FnoError(f"Live price for {underlying} is unavailable right now.")
     spot = float(q["ltp"])
     hit = _IV_CACHE.get(underlying)
@@ -182,8 +191,8 @@ def chain(underlying: str, expiry: Optional[str] = None, width: int = 15) -> Dic
 def option_charges(side: str, premium: float, units: int) -> Dict[str, float]:
     turnover = premium * units
     brokerage = 20.0
-    stt = round(turnover * 0.001, 2) if side == "SELL" else 0.0
-    exch = round(turnover * 0.0003503, 2)
+    stt = round(turnover * 0.0015, 2) if side == "SELL" else 0.0     # 0.15% of premium (Budget 2026-27)
+    exch = round(turnover * 0.0003553, 2)                              # NSE 0.03553% of premium
     sebi = round(turnover * 0.000001, 2)
     stamp = round(turnover * 0.00003, 2) if side == "BUY" else 0.0
     gst = round((brokerage + exch + sebi) * 0.18, 2)
@@ -254,7 +263,8 @@ def total_fno_margin(sess: Session, user_id: int) -> float:
 def place(sess: Session, user, underlying: str, expiry: str, strike: float, opt: str, side: str, lots: int,
           product: str = "NRML", force_open: bool = False) -> Dict[str, Any]:
     from engine import PaperTradingEngine
-    from models import FnoPosition, FnoTrade
+    from models import FnoPosition, FnoTrade, lock_user
+    user = lock_user(sess, user.id) or user   # row lock so concurrent cash updates can't clash
     underlying, opt, side = underlying.upper(), opt.upper(), side.upper()
     if opt not in ("CE", "PE") or side not in ("BUY", "SELL"):
         raise FnoError("Option type must be CE/PE and side BUY/SELL.")
@@ -265,6 +275,10 @@ def place(sess: Session, user, underlying: str, expiry: str, strike: float, opt:
     if expiry not in expiries(underlying):
         raise FnoError("That expiry isn't available - pick one from the chain.")
     inp = underlying_inputs(underlying)
+    strike = float(strike)
+    # NaN slipped past the multiple-of-step check below and priced the option as NaN (a NaN cash balance)
+    if not math.isfinite(strike) or strike <= 0:
+        raise FnoError("Strike must be a positive number - pick one from the option chain.")
     if abs(strike - round(strike / inp["step"]) * inp["step"]) > 1e-6:
         raise FnoError(f"Strike must be a multiple of {inp['step']}.")
     quote = price_option(inp, expiry, strike, opt)
@@ -369,7 +383,7 @@ def positions(sess: Session, user_id: int) -> Dict[str, Any]:
 
 def settle_expired(sess: Session, user_id: Optional[int] = None) -> int:
     """Cash-settles every option whose expiry has passed (after 15:30 on expiry day) at the underlying's close."""
-    from models import FnoPosition, FnoTrade, User
+    from models import FnoPosition, FnoTrade, User, lock_user
     now = market_clock.now_ist()
     q = select(FnoPosition).where(FnoPosition.quantity != 0)
     if user_id:
@@ -384,8 +398,8 @@ def settle_expired(sess: Session, user_id: Optional[int] = None) -> int:
             continue
         intrinsic = max(0.0, spot - p.strike) if p.opt_type == "CE" else max(0.0, p.strike - spot)
         units = abs(p.quantity)
-        user = sess.get(User, p.user_id)
-        stt = round(intrinsic * units * 0.00125, 2) if (p.quantity > 0 and intrinsic > 0) else 0.0
+        user = lock_user(sess, p.user_id)
+        stt = round(intrinsic * units * 0.0015, 2) if (p.quantity > 0 and intrinsic > 0) else 0.0   # 0.15% of intrinsic
         cash = intrinsic * p.quantity - stt               # long receives, short pays
         realized = (intrinsic - p.avg_price) * p.quantity - stt
         user.balance = round(user.balance + cash, 2)

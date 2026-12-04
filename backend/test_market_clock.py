@@ -35,5 +35,21 @@ class PricingTimeTest(unittest.TestCase):
         self.assertEqual(a, c)
 
 
+class HolidayTest(unittest.TestCase):
+    def test_nse_holiday_is_closed(self):
+        self.assertFalse(mc.is_market_open(ist(2026, 12, 25, 11, 0)))       # Christmas (Friday)
+        self.assertTrue(mc.is_market_open(ist(2026, 12, 24, 11, 0)))        # normal Thursday
+        self.assertEqual(mc.next_open(ist(2026, 12, 24, 16, 0)), ist(2026, 12, 28, 9, 15))  # skips Fri + weekend
+
+    def test_expiry_on_holiday_moves_to_previous_trading_day(self):
+        import fno
+        from datetime import date
+        exp = fno.expiries("NIFTY", today=date(2026, 11, 2))
+        self.assertIn("2026-11-23", exp)        # last Tuesday 24 Nov is Guru Nanak Jayanti -> Monday 23 Nov
+        self.assertNotIn("2026-11-24", exp)
+        self.assertNotIn("2026-11-10", exp)     # Diwali Balipratipada (weekly) -> Monday 9 Nov
+        self.assertIn("2026-11-09", exp)
+
+
 if __name__ == "__main__":
     unittest.main()

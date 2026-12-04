@@ -27,7 +27,8 @@ function Watchlist({
   activeSymbol = 'RELIANCE',
   onSelectSymbol,
   ticks = {},
-  backendWatchlist = []
+  backendWatchlist = [],
+  onSymbolsChange,
 }) {
   // Load watchlists from localStorage or initialize with defaults
   const [watchlists, setWatchlists] = useState(() => {
@@ -220,6 +221,12 @@ function Watchlist({
   }, [backendWatchlist]);
 
   const symbolsKey = currentWatchlist.symbols.join(',');
+  // Tell the app which symbols this list shows, so the live feed streams them too (not only the server-side
+  // default watchlist). Without this, stocks you add yourself got one price and then never updated.
+  useEffect(() => {
+    if (onSymbolsChange) onSymbolsChange(currentWatchlist.symbols);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbolsKey]);
   useEffect(() => {
     const missing = currentWatchlist.symbols.filter(
       (sym) => !ticks[sym]?.ltp && !backendQuotes[sym] && !fallbackQuotes[sym]

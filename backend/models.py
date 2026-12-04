@@ -49,6 +49,13 @@ class User(SQLModel, table=True):
     trades: List["Trade"] = Relationship(back_populates="user")
     watchlist_items: List["WatchlistItem"] = Relationship(back_populates="user")
 
+def lock_user(session, user_id: int) -> Optional["User"]:
+    """Re-reads a user row with a row lock (SELECT ... FOR UPDATE on Postgres; SQLite already serialises writes)
+    so two transactions changing the same cash balance at once can't overwrite each other's update."""
+    from sqlmodel import select
+    stmt = select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
+    return session.exec(stmt).first()
+
 class Order(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     symbol: str = Field(index=True)

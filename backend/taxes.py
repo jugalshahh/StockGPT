@@ -31,14 +31,14 @@ def calculate_indian_charges(
     - Equity Delivery (CNC):
         - Brokerage: Zero Brokerage (₹0)
         - STT (Securities Transaction Tax): 0.1% on both Buy and Sell
-        - Exchange Transaction Charges: 0.00297% (NSE)
+        - Exchange Transaction Charges: 0.00307% (NSE)
         - SEBI Turnover Charges: ₹10 per crore (0.0001%)
         - Stamp Duty: 0.015% (₹1500 per crore) on Buy only
         - GST: 18% on (Brokerage + Exchange Transaction Charges + SEBI Charges)
     - Equity Intraday (MIS):
         - Brokerage: 0.03% or ₹20/executed order, whichever is lower
         - STT: 0.025% on Sell side only (0% on Buy)
-        - Exchange Transaction Charges: 0.00297% (NSE)
+        - Exchange Transaction Charges: 0.00307% (NSE)
         - SEBI Turnover Charges: ₹10 per crore (0.0001%)
         - Stamp Duty: 0.003% (₹300 per crore) on Buy only
         - GST: 18% on (Brokerage + Exchange Transaction Charges + SEBI Charges)
@@ -60,8 +60,8 @@ def calculate_indian_charges(
         # Stamp duty is 0.003% on Buy only
         stamp_duty = round(turnover * 0.00003, 2) if action == "BUY" else 0.0
         
-    # NSE Transaction charges: 0.00297%
-    exchange_charges = round(turnover * 0.0000297, 2)
+    # NSE transaction charges: 0.00307% (Zerodha charges page, Dec 2026)
+    exchange_charges = round(turnover * 0.0000307, 2)
     # SEBI turnover charges: ₹10 per crore (0.0001%)
     sebi_charges = round(turnover * 0.000001, 2)
     

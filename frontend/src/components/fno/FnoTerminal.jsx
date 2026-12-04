@@ -291,7 +291,7 @@ export default function FnoTerminal({ onClose, isLoggedIn, onTraded, marketOpen 
                   {busy && <Loader2 size={13} className="animate-spin" />} Place {legs.length} leg{legs.length > 1 ? 's' : ''} (paper)
                 </button>
               )}
-              <p className="mt-2 text-[10px] text-slate-500">Margin is SPAN-style: the worst loss across ±15% price scenarios plus exposure margin, with hedges netted (spreads and condors need far less than naked shorts). Real exchange margin can differ. Charges per Zerodha: ₹20/order, STT 0.1% on sells, exchange, SEBI, stamp, GST.</p>
+              <p className="mt-2 text-[10px] text-slate-500">Margin is SPAN-style: the worst loss across ±15% price scenarios plus exposure margin, with hedges netted (spreads and condors need far less than naked shorts). Real exchange margin can differ. Charges per Zerodha: ₹20/order, STT 0.15% on sells, exchange, SEBI, stamp, GST.</p>
             </div>
           </div>
         </div>

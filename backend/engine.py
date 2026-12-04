@@ -17,10 +17,11 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from sqlmodel import Session, select
 
+import math
 import market_clock
 from models import (
     User, Order, Position, Trade, WatchlistItem,
-    OrderType, OrderProduct, OrderCategory, OrderStatus, engine, get_utc_now
+    OrderType, OrderProduct, OrderCategory, OrderStatus, engine, get_utc_now, lock_user
 )
 from taxes import AUTO_SQUAREOFF_FEE, calculate_indian_charges, TradeCharges
 
@@ -94,6 +95,13 @@ class PaperTradingEngine:
         return sum(p.quantity for p in sess.exec(select(Position).where(Position.user_id == user_id,
                                                                         Position.symbol == symbol)).all())
 
+    @staticmethod
+    def pending_sell_qty(sess: Session, user_id: int, symbol: str) -> int:
+        """Shares tied up in the user's own pending sell orders (bracket legs and GTTs excluded)."""
+        return sum(o.quantity for o in sess.exec(select(Order).where(
+            Order.user_id == user_id, Order.symbol == symbol, Order.status == OrderStatus.PENDING,
+            Order.order_type == OrderType.SELL, Order.parent_order_id == None, Order.variety != "GTT")).all())  # noqa: E711
+
     # ------------------------------------------------------------------ placing orders
 
     def place_order(
@@ -125,8 +133,11 @@ class PaperTradingEngine:
             raise OrderExecutionError(f"{symbol} is an index and can't be traded directly.")
         if quantity <= 0:
             raise OrderExecutionError("Quantity must be greater than zero.")
-        if price is None or price <= 0:
+        if price is None or not math.isfinite(price) or price <= 0:
             raise OrderExecutionError("Price must be greater than zero.")
+        for label, value in (("Trigger", trigger_price), ("Target", target_price), ("Live", ltp)):
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise OrderExecutionError(f"{label} price must be a positive number.")
         ltp = float(ltp or price)
         variety = (variety or "REGULAR").upper()
         if variety not in ("REGULAR", "AMO", "GTT"):
@@ -135,7 +146,7 @@ class PaperTradingEngine:
         owns_session = session is None
         sess = session or self._get_session()
         try:
-            user = sess.get(User, user_id)
+            user = lock_user(sess, user_id)   # row lock: the broker thread may be filling this user's orders
             if not user:
                 raise OrderExecutionError(f"User with ID {user_id} not found.")
             market_open = force_open or market_clock.is_market_open()
@@ -173,6 +184,11 @@ class PaperTradingEngine:
             # Sells need shares (no short selling in this paper account) - checked up front for pending sells too
             if order_type == OrderType.SELL and parent_order_id is None:
                 held = self._held_qty(sess, user_id, symbol)
+                # Shares already promised to other pending sell orders aren't free (GTTs don't block holdings)
+                reserved = 0 if variety == "GTT" else self.pending_sell_qty(sess, user_id, symbol)
+                if reserved and held - reserved < quantity:
+                    raise OrderExecutionError(f"Insufficient free holdings: you hold {held} shares of {symbol} and "
+                                              f"{reserved} are already in pending sell orders, tried to sell {quantity}.")
                 if held < quantity:
                     raise OrderExecutionError(f"Insufficient holdings: you hold {held} shares of {symbol}, "
                                               f"tried to sell {quantity}.")
@@ -334,7 +350,7 @@ class PaperTradingEngine:
     # ------------------------------------------------------------------ matching (runs in the broker thread)
 
     def _try_fill(self, sess: Session, order: Order, price: float, extra_fee: float = 0.0) -> bool:
-        user = sess.get(User, order.user_id)
+        user = lock_user(sess, order.user_id)
         if not user:
             return False
         order_id = order.id
@@ -342,7 +358,8 @@ class PaperTradingEngine:
             self._fill(sess, user, order, price, extra_fee)
             if order.parent_order_id:   # OCO: cancel the sibling bracket leg
                 for sib in sess.exec(select(Order).where(Order.parent_order_id == order.parent_order_id,
-                                                         Order.id != order.id, Order.status == OrderStatus.PENDING)).all():
+                                                         Order.user_id == order.user_id, Order.id != order.id,
+                                                         Order.status == OrderStatus.PENDING)).all():
                     sib.status = OrderStatus.CANCELLED
                     sib.rejection_reason = "Cancelled: the other bracket leg executed (OCO)"
                     sess.add(sib)
@@ -396,7 +413,7 @@ class PaperTradingEngine:
             if _aware(o.timestamp) > open_utc:
                 continue  # placed after today's open (e.g. after close) -> next session
             q = quote_fn(o.symbol) or {}
-            if q.get("price_unavailable"):
+            if q.get("price_unavailable") or q.get("stale"):
                 continue
             o.variety, o.validity, o.updated_at = "REGULAR", "DAY", get_utc_now()
             sess.add(o)
@@ -427,7 +444,7 @@ class PaperTradingEngine:
                 sess.add(o)
             sess.commit()
             q = quote_fn(p.symbol) or {}
-            if q.get("price_unavailable"):
+            if q.get("price_unavailable") or q.get("stale"):
                 continue
             o = Order(symbol=p.symbol, quantity=p.quantity, price=float(q["ltp"]), order_type=OrderType.SELL,
                       product_type=OrderProduct.MIS, category=OrderCategory.MARKET, status=OrderStatus.PENDING,

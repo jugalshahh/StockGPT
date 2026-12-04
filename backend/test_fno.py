@@ -119,8 +119,8 @@ class FnoTest(unittest.TestCase):
                 after = s.get(User, uid).balance
         finally:
             fno.years_to_expiry = orig
-        # long 24800 CE settles at intrinsic 200 x 65 minus 0.125% STT; short 25500 CE expires worthless (premium kept)
-        self.assertAlmostEqual(after - before, 200 * 65 - round(200 * 65 * 0.00125, 2), places=1)
+        # long 24800 CE settles at intrinsic 200 x 65 minus 0.15% STT; short 25500 CE expires worthless (premium kept)
+        self.assertAlmostEqual(after - before, 200 * 65 - round(200 * 65 * 0.0015, 2), places=1)
 
     def test_payoff_straddle_and_spread(self):
         legs = [{"underlying": "NIFTY", "expiry": self.exp, "strike": 25000, "type": t, "side": "BUY", "lots": 1} for t in ("CE", "PE")]

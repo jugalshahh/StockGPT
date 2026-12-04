@@ -190,6 +190,14 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("blocked", r.json()["detail"])
 
+    def test_pending_sells_reserve_shares(self):
+        self.order(quantity=10)
+        r = self.order(order_type="SELL", category="LIMIT", price=1200, quantity=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        r = self.order(order_type="SELL", category="LIMIT", price=1300, quantity=1)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("pending sell", r.json()["detail"])
+
     def test_no_short_selling(self):
         r = self.order(order_type="SELL", category="LIMIT", price=1200)
         self.assertEqual(r.status_code, 400)

@@ -17,6 +17,7 @@ import pandas as pd
 from .indicators import CATALOGUE
 
 MAX_RULE_LENGTH = 600
+MAX_EXPONENT = 100
 SERIES_NAMES = ("open", "high", "low", "close", "volume")
 CONSTANTS = {"true": True, "false": False, "True": True, "False": False}
 
@@ -83,6 +84,9 @@ class RuleEvaluator:
                 return val
         if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
             left, right = self._eval(node.left), self._eval(node.right)
+            # 9**9**9 would make Python build a number with hundreds of millions of digits and freeze the server
+            if isinstance(node.op, ast.Pow) and not isinstance(right, pd.Series) and abs(right) > MAX_EXPONENT:
+                raise RuleError(f"Exponent too large (max {MAX_EXPONENT}).")
             if isinstance(node.op, ast.Div) and isinstance(right, pd.Series):
                 right = right.replace(0, np.nan)
             return _BIN_OPS[type(node.op)](left, right)
