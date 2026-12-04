@@ -41,7 +41,11 @@ def require_admin(x_admin_token: Optional[str] = Header(default=None)):
     if not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
         raise HTTPException(status_code=403, detail="Invalid admin token.")
 
-app = FastAPI(title="Indian Market Paper Trading API", version="1.0.0")
+# FastAPI's built-in OpenTelemetry hook switches itself on when it thinks a provider is configured; with some
+# opentelemetry-api versions it misdetects that and then crashes every request (TypeError in get_logger).
+# We don't export telemetry, so turn it off explicitly (older FastAPI versions just ignore the setting).
+app = FastAPI(title="Indian Market Paper Trading API", version="1.0.0",
+              telemetry={"tracing": False, "metrics": False, "logs": False})
 
 _MAX_BODY_BYTES = 1_000_000
 
