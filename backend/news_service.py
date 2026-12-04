@@ -8,6 +8,9 @@ import os
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional
+import logging
+
+logger = logging.getLogger("stockgpt.news")
 import requests
 from dotenv import load_dotenv
 
