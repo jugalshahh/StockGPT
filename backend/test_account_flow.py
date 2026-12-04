@@ -147,6 +147,32 @@ class AccountFlowTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/portfolio", headers=h).status_code, 401)  # old guest token revoked
         self.assertEqual(self.client.post("/api/auth/login", json={"username": "was_guest", "password": "secret123"}).status_code, 200)
 
+    def test_loopholes_closed(self):
+        g = self.client.post("/api/auth/guest", json={"initial_balance": 100000}).json()["user"]
+        h = self._auth(g["token"])
+        # NaN / Infinity in JSON used to turn the cash balance into NaN (every funds check then passed)
+        for raw in ('{"amount": NaN}', '{"amount": Infinity}', '{"amount": 1e999}'):
+            r = self.client.post("/api/portfolio/add-funds", headers={**h, "Content-Type": "application/json"}, content=raw)
+            self.assertEqual(r.status_code, 422, raw)
+        self.assertEqual(self.client.post("/api/auth/guest", headers={"Content-Type": "application/json"},
+                                          content='{"initial_balance": NaN}').status_code, 422)
+        self.assertEqual(self.client.get("/api/portfolio", headers=h).json()["cash_balance"], 100000)
+        # A client-supplied parent_order_id must not skip the funds check
+        r = self.client.post("/api/orders", headers=h, json={"symbol": "TCS", "quantity": 5000, "order_type": "BUY",
+                                                             "parent_order_id": 1})
+        self.assertEqual(r.status_code, 400, r.text)
+        # ...nor the holdings check (no short selling)
+        r = self.client.post("/api/orders", headers=h, json={"symbol": "INFY", "quantity": 10, "order_type": "SELL",
+                                                             "parent_order_id": 1})
+        self.assertEqual(r.status_code, 400, r.text)
+        # Enlarging a pending buy beyond free cash is refused
+        r = self.client.post("/api/orders", headers=h, json={"symbol": "TCS", "quantity": 10, "order_type": "BUY",
+                                                             "category": "LIMIT", "price": 90})
+        self.assertEqual(r.status_code, 200, r.text)
+        oid = r.json()["order"]["id"]
+        self.assertEqual(self.client.patch(f"/api/orders/{oid}", headers=h, json={"quantity": 5000}).status_code, 400)
+        self.assertEqual(self.client.patch(f"/api/orders/{oid}", headers=h, json={"quantity": 20}).status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()
