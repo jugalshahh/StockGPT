@@ -71,8 +71,8 @@ RX = {
                           r"\blast\s+\d{1,2}\s+trades\b", re.I),
     "backtest": re.compile(r"\b(back-?test\w*|test (?:a |the |an )?(?:strategy|ema|rsi|macd|supertrend|breakout|bollinger|"
                            r"golden cross|crossover)|how would .{1,40} strategy (?:have )?(?:done|performed))\b", re.I),
-    "alerts": re.compile(r"(my alerts?|alerts? (?:fired|triggered|status|log)|did (?:any|my) alerts?|strategy alerts?|"
-                         r"which alerts?|signals? (?:fired|triggered))", re.I),
+    "alerts": re.compile(r"\b(my alerts?|alerts? (?:fired|triggered|status|log)|did (?:any|my) alerts?|strategy alerts?|"
+                         r"which alerts?|signals? (?:fired|triggered))\b", re.I),
     "compare": re.compile(r"\b(compare|comparison|vs\.?|versus|better (?:buy|stock|pick|investment)|which (?:one )?is better)\b", re.I),
 }
 
