@@ -124,6 +124,10 @@ export default function useCopilotChat({ symbol, timeframe, candles }) {
         let streamed = false;
         try {
           const res = await fetch(`${API_BASE_URL}/api/ai/copilot/stream`, { method: 'POST', headers, body, signal: controller.signal });
+          if (res.status === 429 || res.status === 422) {   // rate limit / bad input: show it, don't retry
+            const j = await res.json().catch(() => ({}));
+            throw Object.assign(new Error(typeof j.detail === 'string' ? j.detail : 'Please wait a moment and try again.'), { fromServer: true });
+          }
           if (!res.ok || !res.body) throw new Error(`stream HTTP ${res.status}`);
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
