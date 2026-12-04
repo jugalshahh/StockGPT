@@ -8,12 +8,12 @@ from datetime import timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlmodel import Session, select
 
 from auth import (
-    create_token, decode_token, find_user_by_username, get_current_user, get_session,
+    RateLimiter, client_ip, create_token, decode_token, find_user_by_username, get_current_user, get_session,
     hash_password, needs_rehash, user_payload, validate_credentials, verify_password,
 )
 from engine import OrderExecutionError, PaperTradingEngine
@@ -72,20 +72,20 @@ class ChangePasswordRequest(BaseModel):
 
 class PlaceOrderRequest(BaseModel):
     symbol: str
-    quantity: int
+    quantity: int = Field(..., ge=1, le=10_000_000)
     order_type: OrderType
     price: Optional[float] = None
     product_type: OrderProduct = OrderProduct.CNC
     category: OrderCategory = OrderCategory.MARKET
     trigger_price: Optional[float] = None
     target_price: Optional[float] = None
-    parent_order_id: Optional[int] = None
+    parent_order_id: Optional[int] = None   # ignored: bracket legs are only ever created by the engine itself
     variety: str = "REGULAR"          # REGULAR | AMO | GTT (REGULAR becomes AMO automatically when the market is closed)
     sl_market: bool = False           # SL-M: market order once the trigger is hit
 
 
 class ModifyOrderRequest(BaseModel):
-    quantity: Optional[int] = None
+    quantity: Optional[int] = Field(None, le=10_000_000)
     price: Optional[float] = None
     trigger_price: Optional[float] = None
     category: Optional[OrderCategory] = None
@@ -93,9 +93,9 @@ class ModifyOrderRequest(BaseModel):
 
 
 class AddWatchlistRequest(BaseModel):
-    symbol: str
-    name: str = ""
-    exchange: str = "NSE"
+    symbol: str = Field(..., max_length=40)
+    name: str = Field("", max_length=120)
+    exchange: str = Field("NSE", max_length=8)
 
 
 class JournalUpsertRequest(BaseModel):
@@ -176,8 +176,19 @@ def check_username_availability(username: str = Query(...), session: Session = D
     return {"available": True, "message": "Username is available"}
 
 
+# New accounts per client IP (and overall) - stops scripts from flooding the database with throwaway accounts
+_signup_per_ip = RateLimiter(40, 3600)
+_guest_per_ip = RateLimiter(40, 3600)
+_new_accounts_total = RateLimiter(600, 3600)
+
+
+def _account_creation_allowed(limiter: RateLimiter, request: Request) -> None:
+    if not limiter.allow(client_ip(request)) or not _new_accounts_total.allow("all"):
+        raise HTTPException(status_code=429, detail="Too many new accounts from this network. Please try again later.")
+
+
 @router.post("/api/auth/signup")
-def signup(req: SignUpRequest, session: Session = Depends(get_session)):
+def signup(req: SignUpRequest, request: Request, session: Session = Depends(get_session)):
     clean = validate_credentials(req.username, req.password)
     if find_user_by_username(session, clean):
         raise HTTPException(status_code=400,
@@ -198,6 +209,7 @@ def signup(req: SignUpRequest, session: Session = Depends(get_session)):
         session.refresh(guest)
         return {"status": "SUCCESS", "message": "Account created", "user": user_payload(guest, create_token(guest))}
 
+    _account_creation_allowed(_signup_per_ip, request)
     balance = min(max(float(req.initial_balance or 1000000.0), 10_000.0), 100_000_000.0)
     user = User(username=clean, password_hash=hash_password(req.password), salt=None, is_guest=False,
                 starting_balance=balance, balance=balance, last_login_at=get_utc_now())
@@ -211,13 +223,12 @@ def signup(req: SignUpRequest, session: Session = Depends(get_session)):
 # Simple in-memory brute-force guard: per (username, client IP), max failures in a rolling window
 _LOGIN_MAX_FAILURES = 8
 _LOGIN_WINDOW_SECONDS = 15 * 60
+_LOGIN_MAX_FAILURES_PER_ACCOUNT = 40   # from all addresses together: X-Forwarded-For can be forged per request
 _login_failures: Dict[tuple, List[float]] = {}
 
 
 def _login_key(req: LoginRequest, request: Request) -> tuple:
-    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    ip = fwd or (request.client.host if request.client else "?")
-    return ((req.username or "").strip().lower(), ip)
+    return ((req.username or "").strip().lower(), client_ip(request))
 
 
 def _recent_failures(key: tuple) -> List[float]:
@@ -235,7 +246,8 @@ def _recent_failures(key: tuple) -> List[float]:
 def login(req: LoginRequest, request: Request, session: Session = Depends(get_session)):
     import time as _t
     key = _login_key(req, request)
-    if len(_recent_failures(key)) >= _LOGIN_MAX_FAILURES:
+    if len(_recent_failures(key)) >= _LOGIN_MAX_FAILURES or \
+            len(_recent_failures((key[0], "*"))) >= _LOGIN_MAX_FAILURES_PER_ACCOUNT:
         raise HTTPException(status_code=429, detail="Too many failed login attempts. Please wait 15 minutes and try again.")
     if len(_login_failures) > 50_000:          # keep memory bounded
         _login_failures.clear()
@@ -250,6 +262,7 @@ def login(req: LoginRequest, request: Request, session: Session = Depends(get_se
         raise HTTPException(status_code=401, detail=msg)
     if not verify_password(req.password, user):
         _login_failures.setdefault(key, []).append(_t.time())
+        _login_failures.setdefault((key[0], "*"), []).append(_t.time())
         raise HTTPException(status_code=401, detail="Incorrect password for this username.")
     _login_failures.pop(key, None)
     if needs_rehash(user):
@@ -268,7 +281,8 @@ def auth_me(user: User = Depends(get_current_user)):
 
 
 @router.post("/api/auth/guest")
-def create_guest(req: GuestSessionRequest, session: Session = Depends(get_session)):
+def create_guest(req: GuestSessionRequest, request: Request, session: Session = Depends(get_session)):
+    _account_creation_allowed(_guest_per_ip, request)
     balance = min(max(float(req.initial_balance or 1000000.0), 10_000.0), 100_000_000.0)
     user = User(username=f"guest_{secrets.token_hex(4)}", is_guest=True, starting_balance=balance,
                 balance=balance, last_login_at=get_utc_now())
@@ -374,7 +388,9 @@ def place_order(req: PlaceOrderRequest, user: User = Depends(get_current_user),
             user_id=user.id, symbol=req.symbol, quantity=req.quantity, order_type=req.order_type,
             price=exec_price, product_type=req.product_type, category=req.category,
             trigger_price=req.trigger_price, target_price=req.target_price,
-            parent_order_id=req.parent_order_id, session=session, ltp=ltp,
+            # Never from the client: a "child" order skipped the cash/holdings checks, the market-hours (AMO) and
+            # 15:20 MIS cutoffs, and could cancel another user's bracket legs through the OCO link
+            parent_order_id=None, session=session, ltp=ltp,
             variety=req.variety, sl_market=req.sl_market,
         )
         if order.status == OrderStatus.COMPLETED:
@@ -410,16 +426,25 @@ def modify_order(order_id: int, req: ModifyOrderRequest, user: User = Depends(ge
         raise HTTPException(status_code=400, detail="Only open (pending) orders can be modified.")
     q = market_data.get_live_quote(order.symbol)
     ltp = None if (q.get("price_unavailable") or q.get("stale")) else float(q["ltp"])
+    lock_user(session, user.id)   # same row lock as order placement, so checks below can't race a fill
+    old_value = (order.quantity or 0) * (order.price or 0)
     if req.quantity is not None:
         if req.quantity <= 0:
             raise HTTPException(status_code=400, detail="Quantity must be positive.")
         if order.order_type == OrderType.SELL and order.parent_order_id is None:
             held = sum(p.quantity for p in session.exec(select(Position).where(Position.user_id == user.id,
                                                                                Position.symbol == order.symbol)).all())
-            if req.quantity > held:
-                raise HTTPException(status_code=400, detail=f"You hold only {held} shares of {order.symbol}.")
+            others = 0 if order.variety == "GTT" else max(
+                0, trading_engine.pending_sell_qty(session, user.id, order.symbol) - order.quantity)
+            if req.quantity > held - others:
+                raise HTTPException(status_code=400, detail=f"You hold {held} shares of {order.symbol}"
+                                                            + (f" and {others} are in other pending sell orders." if others else "."))
         order.quantity = req.quantity
     if req.category is not None and not order.triggered:
+        if req.category == OrderCategory.SL and order.variety != "REGULAR":
+            raise HTTPException(status_code=400, detail="Only regular orders can be stop-loss orders.")
+        if req.category == OrderCategory.SL and not (req.trigger_price or order.trigger_price):
+            raise HTTPException(status_code=400, detail="A stop-loss order needs a trigger price.")
         order.category = req.category
     if req.sl_market is not None:
         order.sl_market = req.sl_market
@@ -438,6 +463,20 @@ def modify_order(order_id: int, req: ModifyOrderRequest, user: User = Depends(ge
             order.tag = "gtt-up" if order.trigger_price > ltp else "gtt-down"
     if order.category == OrderCategory.MARKET and order.variety == "REGULAR":
         raise HTTPException(status_code=400, detail="An open order can't be changed to MARKET here - cancel it and place a market order.")
+    if order.category == OrderCategory.SL and not order.triggered and not order.sl_market and order.trigger_price:
+        if order.order_type == OrderType.SELL and order.price > order.trigger_price:
+            raise HTTPException(status_code=400, detail="For a sell SL order the limit price must be at or below the trigger.")
+        if order.order_type == OrderType.BUY and order.price < order.trigger_price:
+            raise HTTPException(status_code=400, detail="For a buy SL order the limit price must be at or above the trigger.")
+    # A bigger or pricier pending buy blocks more cash: the same free-cash check as a new order
+    if order.order_type == OrderType.BUY and order.parent_order_id is None and order.variety != "GTT" \
+            and (order.quantity or 0) * (order.price or 0) > old_value:
+        session.flush()
+        blocked = trading_engine.blocked_margin(session, user.id)
+        if blocked > (user.balance or 0) + 0.01:
+            session.rollback()
+            raise HTTPException(status_code=400, detail=f"Insufficient funds for the modified order: ₹{blocked:,.2f} "
+                                                        f"would be blocked, cash is ₹{user.balance or 0:,.2f}.")
     order.updated_at = get_utc_now()
     session.add(order)
     session.commit()
@@ -756,8 +795,11 @@ def add_watchlist_item(req: AddWatchlistRequest, user: User = Depends(get_curren
                                                         WatchlistItem.symbol == sym)).first()
     if existing:
         return {"status": "EXISTS", "item": existing}
+    count = session.exec(select(func.count()).select_from(WatchlistItem).where(WatchlistItem.user_id == user.id)).one()
+    if count >= 200:
+        raise HTTPException(status_code=400, detail="Your watchlist is full (200 symbols). Remove some first.")
     item = WatchlistItem(symbol=sym, name=(INDICES[idx]["name"] if idx else req.name or sym),
-                         exchange=(INDICES[idx]["exchange"] if idx else req.exchange), user_id=user.id)
+                         exchange=(INDICES[idx]["exchange"] if idx else "NSE"), user_id=user.id)
     session.add(item)
     session.commit()
     session.refresh(item)
