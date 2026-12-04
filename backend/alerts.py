@@ -25,6 +25,8 @@ from urllib.parse import urlparse
 import pandas as pd
 from sqlmodel import Session, select
 
+import market_clock
+
 logger = logging.getLogger("stockgpt.alerts")
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -249,12 +251,12 @@ def _should_check(alert, now: float) -> bool:
     from market_data import market_data
     if alert.interval == "1d":
         d = datetime.fromtimestamp(now, tz=IST)
-        return d.weekday() < 5 and d.hour * 60 + d.minute >= 15 * 60 + 35
+        return market_clock.is_trading_day(d) and d.hour * 60 + d.minute >= 15 * 60 + 35
     if market_data.is_market_open():
         return True
     # a few minutes after the close so the final bar of the session is evaluated
     d = datetime.fromtimestamp(now, tz=IST)
-    return d.weekday() < 5 and 15 * 60 + 30 <= d.hour * 60 + d.minute <= 15 * 60 + 45
+    return market_clock.is_trading_day(d) and 15 * 60 + 30 <= d.hour * 60 + d.minute <= 15 * 60 + 45
 
 
 class AlertRunner:
