@@ -408,7 +408,7 @@ class PaperTradingEngine:
             if _aware(o.timestamp) > open_utc:
                 continue  # placed after today's open (e.g. after close) -> next session
             q = quote_fn(o.symbol) or {}
-            if q.get("price_unavailable"):
+            if q.get("price_unavailable") or q.get("stale"):
                 continue
             o.variety, o.validity, o.updated_at = "REGULAR", "DAY", get_utc_now()
             sess.add(o)
@@ -439,7 +439,7 @@ class PaperTradingEngine:
                 sess.add(o)
             sess.commit()
             q = quote_fn(p.symbol) or {}
-            if q.get("price_unavailable"):
+            if q.get("price_unavailable") or q.get("stale"):
                 continue
             o = Order(symbol=p.symbol, quantity=p.quantity, price=float(q["ltp"]), order_type=OrderType.SELL,
                       product_type=OrderProduct.MIS, category=OrderCategory.MARKET, status=OrderStatus.PENDING,
