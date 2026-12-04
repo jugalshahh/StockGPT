@@ -22,10 +22,13 @@ class MarketStreamManager:
         default_syms = {"RELIANCE", "TCS", "HDFCBANK", "INFY"}
         self.active_connections[websocket] = set(default_syms)
         
-        # Send initial quotes immediately upon connection (static snapshot)
-        for sym in default_syms:
-            quote = market_data.get_live_quote(sym, allow_simulation=False)
-            await websocket.send_json({"type": "TICK", "data": quote})
+        # Initial snapshot quotes, fetched in worker threads: a blocking Yahoo call here would freeze the whole
+        # event loop (every other request and live feed) while this client connects
+        quotes = await asyncio.gather(*[asyncio.to_thread(market_data.get_live_quote, sym, False) for sym in default_syms],
+                                      return_exceptions=True)
+        for quote in quotes:
+            if isinstance(quote, dict):
+                await websocket.send_json({"type": "TICK", "data": quote})
 
         # Send market status immediately upon connection
         is_open = market_data.is_market_open()
@@ -77,7 +80,7 @@ class MarketStreamManager:
     def unsubscribe(self, websocket: WebSocket, symbols: list):
         if websocket in self.active_connections:
             for s in symbols:
-                clean = s.upper().strip()
+                clean = market_data._normalize_symbol(str(s))   # same normalisation as subscribe()
                 self.active_connections[websocket].discard(clean)
 
     def get_all_active_symbols(self) -> Set[str]:
