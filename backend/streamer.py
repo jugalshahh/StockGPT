@@ -7,6 +7,7 @@ from market_data import market_data
 from engine import PaperTradingEngine
 
 logger = logging.getLogger("market_streamer")
+MAX_SUBSCRIPTIONS = 200   # per connection: a watchlist, open positions and the chart fit easily
 
 class MarketStreamManager:
     def __init__(self):
@@ -60,9 +61,15 @@ class MarketStreamManager:
         if websocket not in self.active_connections:
             return
         current = self.active_connections[websocket]
+        if not isinstance(symbols, list):
+            return
         new_syms = []
-        for s in symbols:
-            clean = market_data._normalize_symbol(str(s))
+        for s in symbols[:MAX_SUBSCRIPTIONS]:
+            if len(current) >= MAX_SUBSCRIPTIONS:   # each symbol is polled every second for every client
+                break
+            if not isinstance(s, str) or not s.strip() or len(s) > 40:
+                continue
+            clean = market_data._normalize_symbol(s)
             if clean and clean not in current:
                 current.add(clean)
                 new_syms.append(clean)
