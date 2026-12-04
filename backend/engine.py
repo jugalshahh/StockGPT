@@ -17,6 +17,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from sqlmodel import Session, select
 
+import math
 import market_clock
 from models import (
     User, Order, Position, Trade, WatchlistItem,
@@ -132,8 +133,11 @@ class PaperTradingEngine:
             raise OrderExecutionError(f"{symbol} is an index and can't be traded directly.")
         if quantity <= 0:
             raise OrderExecutionError("Quantity must be greater than zero.")
-        if price is None or price <= 0:
+        if price is None or not math.isfinite(price) or price <= 0:
             raise OrderExecutionError("Price must be greater than zero.")
+        for label, value in (("Trigger", trigger_price), ("Target", target_price), ("Live", ltp)):
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise OrderExecutionError(f"{label} price must be a positive number.")
         ltp = float(ltp or price)
         variety = (variety or "REGULAR").upper()
         if variety not in ("REGULAR", "AMO", "GTT"):
@@ -354,7 +358,8 @@ class PaperTradingEngine:
             self._fill(sess, user, order, price, extra_fee)
             if order.parent_order_id:   # OCO: cancel the sibling bracket leg
                 for sib in sess.exec(select(Order).where(Order.parent_order_id == order.parent_order_id,
-                                                         Order.id != order.id, Order.status == OrderStatus.PENDING)).all():
+                                                         Order.user_id == order.user_id, Order.id != order.id,
+                                                         Order.status == OrderStatus.PENDING)).all():
                     sib.status = OrderStatus.CANCELLED
                     sib.rejection_reason = "Cancelled: the other bracket leg executed (OCO)"
                     sess.add(sib)
