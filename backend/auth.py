@@ -13,8 +13,10 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
-from typing import Optional
+from collections import deque
+from typing import Dict, Optional
 
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy import func
@@ -150,6 +152,36 @@ def user_payload(user: User, token: Optional[str] = None) -> dict:
 
 
 # ---------------------------------------------------------------- dependencies
+
+def client_ip(request) -> str:
+    """Best-effort client IP behind the hosting proxy (first X-Forwarded-For hop, else the socket peer)."""
+    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    return fwd or (request.client.host if request.client else "?")
+
+
+class RateLimiter:
+    """In-memory sliding-window limiter: allow(key) turns False once `limit` hits fell within `window` seconds."""
+
+    def __init__(self, limit: int, window: float, max_keys: int = 50_000):
+        self.limit, self.window, self.max_keys = limit, window, max_keys
+        self._hits: Dict[str, deque] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.time()
+        with self._lock:
+            q = self._hits.get(key)
+            if q is None:
+                if len(self._hits) >= self.max_keys:   # keep memory bounded
+                    self._hits.clear()
+                q = self._hits[key] = deque()
+            while q and q[0] <= now - self.window:
+                q.popleft()
+            if len(q) >= self.limit:
+                return False
+            q.append(now)
+            return True
+
 
 def get_session():
     with Session(engine, expire_on_commit=False) as session:
