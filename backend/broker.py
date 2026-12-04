@@ -94,7 +94,7 @@ class BrokerRunner:
                     quotes = _quotes([o.symbol for o in pending])
                     for o in pending:
                         q = quotes.get(o.symbol) or {}
-                        if q.get("price_unavailable") or q.get("ltp") is None:
+                        if q.get("price_unavailable") or q.get("stale") or q.get("ltp") is None:   # never fill on old prices
                             continue
                         if eng.process_order(s, o, float(q["ltp"])):
                             _done(o)
