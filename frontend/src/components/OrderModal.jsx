@@ -112,7 +112,7 @@ export default function OrderModal({
       stampDuty = orderType === 'BUY' ? Math.round(turnover * 0.00003 * 100) / 100 : 0.0;
     }
 
-    const exchangeCharges = Math.round(turnover * 0.0000297 * 100) / 100;
+    const exchangeCharges = Math.round(turnover * 0.0000307 * 100) / 100;   // NSE 0.00307%
     const sebiCharges = Math.round(turnover * 0.000001 * 100) / 100;
     const gst = Math.round((brokerage + exchangeCharges + sebiCharges) * 0.18 * 100) / 100;
     const totalCharges = Math.round((brokerage + stt + exchangeCharges + sebiCharges + stampDuty + gst) * 100) / 100;
