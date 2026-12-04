@@ -65,6 +65,7 @@ export default function App() {
   const [timeframe, setTimeframe] = useState('5m');
   const [candles, setCandles] = useState([]);
   const [watchlist, setWatchlist] = useState([]);
+  const [panelSymbols, setPanelSymbols] = useState([]);   // symbols in the watchlist panel (stored in the browser)
   const [ticks, setTicks] = useState({});
   const [portfolio, setPortfolio] = useState({
     cash_balance: 1000000.0,
@@ -415,10 +416,11 @@ export default function App() {
   marketStatusRef.current = marketStatus;
   const subscribedSymbols = useMemo(() => {
     const syms = new Set(watchlist.map((w) => w.symbol));
+    panelSymbols.forEach((s) => syms.add(s));
     syms.add(activeSymbol);
     (portfolio.positions || []).forEach((pos) => syms.add(pos.symbol));
     return Array.from(syms).sort();
-  }, [watchlist, activeSymbol, portfolio.positions]);
+  }, [watchlist, panelSymbols, activeSymbol, portfolio.positions]);
   const subscribedRef = useRef(subscribedSymbols);
   subscribedRef.current = subscribedSymbols;
   const subsKey = subscribedSymbols.join(',');
@@ -464,6 +466,13 @@ export default function App() {
     let disposed = false;
     let retryTimer = null;
     let attempts = 0;
+    let lastMessageAt = Date.now();
+    // Watchdog: the server sends something at least every ~10 s (ticks every second while the market is open).
+    // If nothing arrives for 30 s the connection is dead without a close event (proxies do this), so prices would
+    // silently freeze. Close it so the normal reconnect kicks in.
+    const watchdog = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastMessageAt > 30000) ws.close();
+    }, 5000);
 
     const connectWs = () => {
       if (disposed) return;
@@ -472,11 +481,13 @@ export default function App() {
 
       ws.onopen = () => {
         attempts = 0;
+        lastMessageAt = Date.now();
         lastSentSubsRef.current = subscribedRef.current;
         ws.send(JSON.stringify({ action: 'SUBSCRIBE', symbols: subscribedRef.current }));
       };
 
       ws.onmessage = (event) => {
+        lastMessageAt = Date.now();
         try {
           const payload = JSON.parse(event.data);
           if (payload.type === 'MARKET_STATUS' && payload.data) {
@@ -512,6 +523,7 @@ export default function App() {
     return () => {
       disposed = true;
       clearTimeout(retryTimer);
+      clearInterval(watchdog);
       if (ws) ws.close();
     };
   }, []);
@@ -1103,6 +1115,7 @@ export default function App() {
             onSelectSymbol={isMobile ? cbMobileSelect : setActiveSymbol}
             ticks={ticks}
             backendWatchlist={watchlist}
+            onSymbolsChange={setPanelSymbols}
           />
         </div>
 
