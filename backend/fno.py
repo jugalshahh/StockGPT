@@ -275,6 +275,10 @@ def place(sess: Session, user, underlying: str, expiry: str, strike: float, opt:
     if expiry not in expiries(underlying):
         raise FnoError("That expiry isn't available - pick one from the chain.")
     inp = underlying_inputs(underlying)
+    strike = float(strike)
+    # NaN slipped past the multiple-of-step check below and priced the option as NaN (a NaN cash balance)
+    if not math.isfinite(strike) or strike <= 0:
+        raise FnoError("Strike must be a positive number - pick one from the option chain.")
     if abs(strike - round(strike / inp["step"]) * inp["step"]) > 1e-6:
         raise FnoError(f"Strike must be a multiple of {inp['step']}.")
     quote = price_option(inp, expiry, strike, opt)
