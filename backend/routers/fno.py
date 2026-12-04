@@ -24,15 +24,15 @@ class FnoOrder(BaseModel):
 class Leg(BaseModel):
     underlying: str
     expiry: str
-    strike: float
+    strike: float = Field(..., gt=0)
     type: str
     side: str
-    lots: int = 1
-    price: Optional[float] = None
+    lots: int = Field(default=1, ge=1, le=500)
+    price: Optional[float] = Field(None, ge=0)
 
 
 class PayoffRequest(BaseModel):
-    legs: List[Leg]
+    legs: List[Leg] = Field(..., max_length=12)
 
 
 def _err(e: Exception):
