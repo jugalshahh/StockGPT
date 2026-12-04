@@ -3,7 +3,7 @@ import time
 import random
 import csv
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Any
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -151,19 +151,9 @@ class MarketDataProvider:
         """
         NSE trading hours: 09:15 to 15:30 IST, Monday (0) to Friday (4).
         """
-        # UTC+5:30
-        now_utc = datetime.now(timezone.utc)
-        ist_timestamp = now_utc.timestamp() + (5 * 3600 + 30 * 60)
-        ist_dt = datetime.fromtimestamp(ist_timestamp, tz=timezone.utc)
-        
-        weekday = ist_dt.weekday()
-        if weekday >= 5:  # Saturday or Sunday
-            return False
-            
-        minutes_since_midnight = ist_dt.hour * 60 + ist_dt.minute
-        market_open = 9 * 60 + 15   # 09:15
-        market_close = 15 * 60 + 30 # 15:30
-        return market_open <= minutes_since_midnight <= market_close
+        # One source of truth for the session (includes NSE trading holidays): market_clock
+        import market_clock
+        return market_clock.is_market_open()
 
     def get_live_quote(self, symbol: str, allow_simulation: bool = False) -> Dict[str, Any]:
         """
@@ -236,7 +226,7 @@ class MarketDataProvider:
                 "low": day_low,
                 "change": change,
                 "change_percent": change_pct,
-                "volume": int(volume) if volume else (0 if clean_sym in INDICES else 100000),
+                "volume": int(volume) if volume else 0,
                 "timestamp": int(now),
                 "is_simulated": False,
                 "is_index": clean_sym in INDICES,
@@ -250,8 +240,14 @@ class MarketDataProvider:
                 return self._apply_micro_tick(clean_sym, quote)
             return quote
 
-        except Exception as e:
-            # Fallback to baseline dictionary without artificial drifting when market is closed
+        except Exception:
+            # A failed Yahoo call must not replace a real price with a placeholder: reuse the last good quote
+            # (marked stale) so the watchlist and chart don't flash N/A or a made-up number for one tick
+            if clean_sym in self._cache and now - self._last_fetch_time.get(clean_sym, 0) <= 120:
+                stale = dict(self._cache[clean_sym])
+                stale["stale"] = True
+                return stale
+            # No real price yet: placeholder that the UI shows as N/A and orders refuse
             base_price = NSE_DEFAULT_BASE_PRICES.get(clean_sym, 1000.0)
             if clean_sym not in self._simulated_ticks:
                 self._simulated_ticks[clean_sym] = base_price
@@ -269,7 +265,7 @@ class MarketDataProvider:
                 "low": min(base_price, current_sim_price),
                 "change": change,
                 "change_percent": change_pct,
-                "volume": 500000,
+                "volume": 0,
                 "timestamp": int(now),
                 "is_simulated": True,
                 "price_unavailable": True,  # placeholder price: never trade on it
@@ -494,27 +490,34 @@ class MarketDataProvider:
                 })
 
             if aggregate_hours > 1 and raw_candles:
-                # Aggregate 1h bars into 2h or 4h bars
+                # Build 2h/4h bars from 1h bars per trading day (like TradingView/Kite): buckets restart at each
+                # session open, so a candle never mixes the end of one day with the start of the next
+                ist = timezone(timedelta(hours=5, minutes=30))
                 agg_candles = []
-                bucket_seconds = aggregate_hours * 3600
-                i = 0
-                while i < len(raw_candles):
-                    chunk = raw_candles[i:i + aggregate_hours]
-                    if chunk:
-                        agg_open = chunk[0]["open"]
-                        agg_close = chunk[-1]["close"]
-                        agg_high = max(c["high"] for c in chunk)
-                        agg_low = min(c["low"] for c in chunk)
-                        agg_vol = sum(c["volume"] for c in chunk)
+
+                def flush(bars):
+                    for j in range(0, len(bars), aggregate_hours):
+                        chunk = bars[j:j + aggregate_hours]
                         agg_candles.append({
                             "time": chunk[0]["time"],
-                            "open": agg_open,
-                            "high": agg_high,
-                            "low": agg_low,
-                            "close": agg_close,
-                            "volume": agg_vol
+                            "open": chunk[0]["open"],
+                            "high": max(c["high"] for c in chunk),
+                            "low": min(c["low"] for c in chunk),
+                            "close": chunk[-1]["close"],
+                            "volume": sum(c["volume"] for c in chunk),
                         })
-                    i += aggregate_hours
+
+                day_bars: List[Dict[str, Any]] = []
+                current_day = None
+                for c in raw_candles:
+                    d = datetime.fromtimestamp(c["time"], ist).date()
+                    if d != current_day and day_bars:
+                        flush(day_bars)
+                        day_bars = []
+                    current_day = d
+                    day_bars.append(c)
+                if day_bars:
+                    flush(day_bars)
                 return agg_candles
 
             return raw_candles
