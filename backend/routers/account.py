@@ -356,9 +356,10 @@ def place_order(req: PlaceOrderRequest, user: User = Depends(get_current_user),
     if idx:
         raise HTTPException(status_code=400, detail=NOT_TRADABLE_MSG.format(name=INDICES[idx]["name"]))
     quote = market_data.get_live_quote(req.symbol)
-    if quote.get("price_unavailable"):
+    if quote.get("price_unavailable") or quote.get("stale"):
         raise HTTPException(status_code=400, detail=f"Live price for {req.symbol.upper()} is unavailable right now "
-                                                    f"(the symbol may be delisted or renamed). Order not placed.")
+                                                    f"(the data feed didn't respond, or the symbol may be delisted or "
+                                                    f"renamed). Order not placed - please try again in a few seconds.")
     ltp = float(quote["ltp"])
     exec_price = req.price
     if exec_price is None or exec_price <= 0 or req.category == OrderCategory.MARKET:
@@ -408,7 +409,7 @@ def modify_order(order_id: int, req: ModifyOrderRequest, user: User = Depends(ge
     if order.status != OrderStatus.PENDING:
         raise HTTPException(status_code=400, detail="Only open (pending) orders can be modified.")
     q = market_data.get_live_quote(order.symbol)
-    ltp = None if q.get("price_unavailable") else float(q["ltp"])
+    ltp = None if (q.get("price_unavailable") or q.get("stale")) else float(q["ltp"])
     if req.quantity is not None:
         if req.quantity <= 0:
             raise HTTPException(status_code=400, detail="Quantity must be positive.")
