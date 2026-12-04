@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 # Ensure environment variables are loaded immediately on backend start
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
-from fastapi import FastAPI, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Depends, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 import hmac
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -42,6 +42,79 @@ def require_admin(x_admin_token: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=403, detail="Invalid admin token.")
 
 app = FastAPI(title="Indian Market Paper Trading API", version="1.0.0")
+
+_MAX_BODY_BYTES = 1_000_000
+
+
+class _NonFiniteNumber(Exception):
+    pass
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise _NonFiniteNumber(text)
+    return value
+
+
+def _reject_constant(text: str):
+    raise _NonFiniteNumber(text)
+
+
+class JsonBodyGuard:
+    """Rejects request bodies over 1 MB, and JSON containing NaN / Infinity / 1e999. Python's json accepts those,
+    and a NaN amount or price slips past every `<` / `>` check: {"amount": NaN} on add-funds used to turn the cash
+    balance into NaN, after which every "insufficient funds" check passed (unlimited buying)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    @staticmethod
+    async def _error(send, status: int, detail: str):
+        body = json.dumps({"detail": detail}).encode("utf-8")
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        chunks, size, more = [], 0, True
+        while more:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > _MAX_BODY_BYTES:
+                await self._error(send, 413, "Request body is too large.")
+                return
+            chunks.append(chunk)
+            more = message.get("more_body", False)
+        body = b"".join(chunks)
+        ctype = dict(scope.get("headers") or []).get(b"content-type", b"").lower()
+        if b"json" in ctype and body.strip():
+            try:
+                json.loads(body, parse_constant=_reject_constant, parse_float=_finite_float)
+            except _NonFiniteNumber:
+                await self._error(send, 422, "Numbers must be finite (NaN and Infinity are not allowed).")
+                return
+            except ValueError:
+                pass   # malformed JSON: FastAPI answers with its usual 422
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+
+app.add_middleware(JsonBodyGuard)   # innermost: CORS headers still wrap its error responses
 # Candle/screener JSON is 100-500 KB; gzip cuts it ~80% (the chart loads much faster on slow links)
 app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=5)
 
@@ -126,7 +199,7 @@ def on_startup():
 @app.get("/api/market/search")
 def search_symbols(q: str = Query("", description="Symbol or company name prefix to search"), limit: int = 15):
     """TradingView-style autocomplete search for NSE symbols and company names"""
-    return market_data.search_symbols(query=q, limit=limit)
+    return market_data.search_symbols(query=q[:60], limit=max(1, min(int(limit), 50)))
 
 @app.get("/api/market/indices")
 def list_indices():
@@ -163,6 +236,13 @@ def get_candles(
     period: str = Query("5d", description="1d, 5d, 1mo, 3mo, 1y")
 ):
     """Returns historical OHLCV candles formatted for TradingView Lightweight Charts"""
+    # Only known intervals/periods: arbitrary values would each start a Yahoo download and a new cache entry
+    if interval not in market_data._CANDLE_TTL:
+        raise HTTPException(status_code=400, detail=f"Unsupported interval '{interval[:10]}'.")
+    if period not in market_data._PERIOD_DAYS:
+        raise HTTPException(status_code=400, detail=f"Unsupported period '{period[:10]}'.")
+    if len(symbol) > 40:
+        raise HTTPException(status_code=400, detail="Symbol is too long.")
     # allow_stale: an expired cache is returned instantly and topped up in the background (the next poll gets it)
     candles = market_data.get_historical_candles(symbol, interval=interval, period=period, allow_stale=True)
     payload = {
@@ -402,14 +482,35 @@ async def websocket_market_data(websocket: WebSocket):
 
 class CopilotHistoryTurn(BaseModel):
     role: str  # "user" | "assistant"
-    content: str
+    content: str = Field(..., max_length=8000)
 
 class AICopilotQueryRequest(BaseModel):
-    symbol: str
-    timeframe: str = "15m"
+    symbol: str = Field(..., max_length=40)
+    timeframe: str = Field("15m", max_length=8)
     query: str = Field(..., max_length=2000)
-    visible_candles: Optional[List[Dict[str, Any]]] = None
+    visible_candles: Optional[List[Dict[str, Any]]] = Field(None, max_length=2000)
     history: Optional[List[CopilotHistoryTurn]] = None
+
+
+# Each Copilot answer is a paid LLM call: cap it per account (or per IP when logged out), plus an overall ceiling
+# for anonymous traffic, so a script can't run up the AI bill or starve everyone else of quota.
+from auth import RateLimiter, client_ip, decode_token as _decode_token
+_copilot_minute = RateLimiter(15, 60)
+_copilot_day = RateLimiter(300, 24 * 3600)
+_copilot_anon_minute = RateLimiter(120, 60)
+
+
+def _copilot_rate_limit(request: Request, authorization: Optional[str]) -> None:
+    payload = None
+    if authorization and authorization.lower().startswith("bearer "):
+        payload = _decode_token(authorization.split(" ", 1)[1].strip())
+    key = f"u{payload['uid']}" if payload else f"ip:{client_ip(request)}"
+    if not payload and not _copilot_anon_minute.allow("anon"):
+        raise HTTPException(status_code=429, detail="The Copilot is busy right now. Please log in or try again in a minute.")
+    if not _copilot_minute.allow(key):
+        raise HTTPException(status_code=429, detail="You're asking very fast - please wait a minute before the next question.")
+    if not _copilot_day.allow(key):
+        raise HTTPException(status_code=429, detail="Daily Copilot limit reached. Please try again tomorrow.")
 
 def _optional_user(authorization: Optional[str], session):
     """Copilot works logged-out too; when a valid token is sent it can also read the user's own data."""
@@ -439,7 +540,7 @@ def _copilot_inputs(req: "AICopilotQueryRequest", authorization: Optional[str]) 
     from rag.retriever import LocalRAG
 
     symbol = market_data._normalize_symbol(req.symbol)
-    history = [t.model_dump() for t in (req.history or [])]
+    history = [t.model_dump() for t in (req.history or [])][-20:]   # recent turns only (bounded prompt size)
     query = req.query.strip()
     # Follow-ups ("and its RSI?", "what about that one?") keep talking about the symbol named last turn
     search_query = query
@@ -500,9 +601,10 @@ def _copilot_inputs(req: "AICopilotQueryRequest", authorization: Optional[str]) 
 
 
 @app.post("/api/ai/copilot")
-def ai_copilot_endpoint(req: AICopilotQueryRequest, authorization: Optional[str] = Header(default=None)):
+def ai_copilot_endpoint(req: AICopilotQueryRequest, request: Request, authorization: Optional[str] = Header(default=None)):
     if not req.query or not req.query.strip():
         raise HTTPException(status_code=400, detail="Please type a question for the copilot.")
+    _copilot_rate_limit(request, authorization)
     try:
         from ai_service import ai_copilot
         inp = _copilot_inputs(req, authorization)
@@ -519,11 +621,12 @@ def ai_copilot_endpoint(req: AICopilotQueryRequest, authorization: Optional[str]
 
 
 @app.post("/api/ai/copilot/stream")
-def ai_copilot_stream(req: AICopilotQueryRequest, authorization: Optional[str] = Header(default=None)):
+def ai_copilot_stream(req: AICopilotQueryRequest, request: Request, authorization: Optional[str] = Header(default=None)):
     """Server-Sent Events: status -> meta -> delta... -> [replace] -> done (or error)."""
     from fastapi.responses import StreamingResponse
     if not req.query or not req.query.strip():
         raise HTTPException(status_code=400, detail="Please type a question for the copilot.")
+    _copilot_rate_limit(request, authorization)
 
     def sse(event: str, data: Any) -> str:
         return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
