@@ -1,5 +1,5 @@
 """NSE session clock (IST). One place for market hours, the MIS cut-off and the next session open."""
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
 OPEN = dtime(9, 15)
@@ -11,9 +11,23 @@ def now_ist() -> datetime:
     return datetime.now(IST)
 
 
+# NSE trading holidays (equity + F&O), from NSE circular NSE/FAOP/71777 (12 Dec 2025) plus the 15 Jan 2026
+# Maharashtra municipal election closure added later. Add each new year's list when NSE publishes it (December).
+NSE_HOLIDAYS = {
+    date(2026, 1, 15), date(2026, 1, 26), date(2026, 3, 3), date(2026, 3, 26), date(2026, 3, 31),
+    date(2026, 4, 3), date(2026, 4, 14), date(2026, 5, 1), date(2026, 5, 28), date(2026, 6, 26),
+    date(2026, 9, 14), date(2026, 10, 2), date(2026, 10, 20), date(2026, 11, 10), date(2026, 11, 24),
+    date(2026, 12, 25),
+}
+# Fixed-date national holidays NSE closes for every year (covers years whose full list isn't published yet):
+# Republic Day, Maharashtra Day, Independence Day, Gandhi Jayanti, Christmas
+FIXED_HOLIDAYS = {(1, 26), (5, 1), (8, 15), (10, 2), (12, 25)}
+
+
 def is_trading_day(d) -> bool:
-    """Mon-Fri. (Exchange holidays aren't modelled: on a holiday prices simply don't move.)"""
-    return d.weekday() < 5
+    """Mon-Fri and not an NSE trading holiday."""
+    day = d.date() if isinstance(d, datetime) else d
+    return day.weekday() < 5 and day not in NSE_HOLIDAYS and (day.month, day.day) not in FIXED_HOLIDAYS
 
 
 def session_bounds(d) -> tuple:
