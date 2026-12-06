@@ -20,10 +20,15 @@ export default function StockSearchAutocomplete({
   const inputRef = useRef(null);
   // Only open the dropdown for text the user typed (not on page load or after picking a result)
   const userTypedRef = useRef(false);
+  const queryRef = useRef(value);
 
-  // Sync internal query when external value changes
+  // Sync internal query when the parent changes the value (e.g. clears it after adding a stock). The parent also
+  // echoes back every letter the user types; that echo must not count as an outside change, or the "user is
+  // typing" flag resets and the suggestions dropdown never opens.
   useEffect(() => {
+    if (value === queryRef.current) return;
     userTypedRef.current = false;
+    queryRef.current = value;
     setQuery(value);
   }, [value]);
 
@@ -69,6 +74,7 @@ export default function StockSearchAutocomplete({
 
   const handleSelect = (item) => {
     userTypedRef.current = false;
+    queryRef.current = item.symbol;
     setQuery(item.symbol);
     setIsOpen(false);
     if (onChange) onChange(item.symbol);
@@ -119,6 +125,7 @@ export default function StockSearchAutocomplete({
           onChange={(e) => {
             const val = e.target.value.toUpperCase();
             userTypedRef.current = true;
+            queryRef.current = val;
             setQuery(val);
             if (onChange) onChange(val);
           }}
