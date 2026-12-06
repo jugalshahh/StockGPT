@@ -2,12 +2,16 @@ import asyncio
 import time
 import random
 import csv
+import io
+import logging
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Any
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import requests
 import yfinance as yf
 
 from indices import INDICES, resolve_index, is_index, yahoo_ticker, search_indices, catalog_item
@@ -28,6 +32,12 @@ NSE_DEFAULT_BASE_PRICES = {
 }
 
 _CANDLE_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="candles")
+logger = logging.getLogger("stockgpt.market_data")
+
+# NSE's official list of every listed equity (updated by NSE daily). The bundled nse_symbols.csv is only a
+# snapshot, so newer listings (e.g. SPICEJET, which moved to NSE in 2024) are merged in from here at runtime.
+NSE_EQUITY_LIST_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+_SYMBOL_RE = re.compile(r"^[A-Z0-9&-]{2,20}$")
 
 
 class MarketDataProvider:
@@ -72,6 +82,67 @@ class MarketDataProvider:
                 })
 
         self._nse_symbols_catalog = catalog
+        self._yahoo_symbol_checks: Dict[str, bool] = {}
+
+    @staticmethod
+    def _catalog_rows(text: str) -> List[Dict[str, str]]:
+        rows = []
+        for raw in csv.DictReader(io.StringIO(text)):
+            row = {(k or "").strip().upper(): (v or "").strip() for k, v in raw.items()}
+            sym = row.get("SYMBOL", "").upper()
+            if sym:
+                rows.append({"symbol": sym, "name": row.get("NAME OF COMPANY") or sym, "exchange": "NSE"})
+        return rows
+
+    def refresh_nse_catalog(self) -> int:
+        """Merges NSE's current equity list into the search catalog. Returns how many symbols were added."""
+        resp = requests.get(NSE_EQUITY_LIST_URL, timeout=20, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                          "Chrome/124.0 Safari/537.36",
+            "Accept": "text/csv,text/plain,*/*",
+        })
+        resp.raise_for_status()
+        rows = self._catalog_rows(resp.text)
+        if len(rows) < 1000:      # not the real list (blocked / error page): keep what we have
+            raise ValueError(f"NSE equity list looked incomplete ({len(rows)} rows)")
+        known = {item["symbol"] for item in self._nse_symbols_catalog}
+        new_items = [r for r in rows if r["symbol"] not in known]
+        if new_items:
+            self._nse_symbols_catalog = self._nse_symbols_catalog + new_items   # swap in one step (readers see either)
+            try:   # keep the bundled file current too (other services read it at startup)
+                csv_path = os.path.join(os.path.dirname(__file__), "nse_symbols.csv")
+                with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                    f.write(resp.text)
+            except Exception:
+                pass
+        return len(new_items)
+
+    def start_catalog_refresh(self, interval_seconds: int = 24 * 3600) -> None:
+        """Background: refresh the NSE symbol list now and then once a day."""
+        def loop():
+            while True:
+                try:
+                    added = self.refresh_nse_catalog()
+                    logger.warning(f"NSE symbol list refreshed: {added} new listings added")
+                except Exception as e:
+                    logger.warning(f"NSE symbol list refresh failed (using bundled list): {e}")
+                time.sleep(interval_seconds)
+        threading.Thread(target=loop, name="nse-catalog", daemon=True).start()
+
+    def _lookup_unlisted_symbol(self, q: str) -> Optional[Dict[str, str]]:
+        """A symbol missing from the catalog may still be a real NSE listing: confirm it with Yahoo (cached)."""
+        if not _SYMBOL_RE.match(q) or q in INDICES:
+            return None
+        if q not in self._yahoo_symbol_checks:
+            if len(self._yahoo_symbol_checks) > 5000:
+                self._yahoo_symbol_checks.clear()
+            self._yahoo_symbol_checks[q] = self.is_valid_nse_symbol(q)
+        if not self._yahoo_symbol_checks[q]:
+            return None
+        item = {"symbol": q, "name": q, "exchange": "NSE"}
+        if all(i["symbol"] != q for i in self._nse_symbols_catalog):
+            self._nse_symbols_catalog = self._nse_symbols_catalog + [item]
+        return item
 
     def search_symbols(self, query: str, limit: int = 15) -> List[Dict[str, str]]:
         """
@@ -106,6 +177,12 @@ class MarketDataProvider:
                 contains_sym_matches.append(item)
             elif q in name_upper:
                 contains_name_matches.append(item)
+
+        if not (exact_matches or index_hits or prefix_sym_matches or prefix_name_matches
+                or contains_sym_matches or contains_name_matches) and len(q) >= 3:
+            found = self._lookup_unlisted_symbol(q)
+            if found:
+                exact_matches.append(found)
 
         # An exact stock symbol beats an index alias (e.g. "IT" vs NIFTY IT is fine, "ITC" stays first)
         results = (
