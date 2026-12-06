@@ -181,6 +181,9 @@ def on_startup():
         if os.environ.get("DISABLE_NEWS_REFRESH") != "1":
             _rebuild_earnings_cache()            # first News panel open is instant too
     threading.Thread(target=_seed_then_warm, name="startup-seed", daemon=True).start()
+    # Keep the stock search list current with NSE's official equity list (new listings appear the next day)
+    if os.environ.get("DISABLE_NEWS_REFRESH") != "1":
+        market_data.start_catalog_refresh()
     # Strategy alerts: evaluate every active alert on each newly closed bar
     if os.environ.get("DISABLE_ALERTS") != "1":
         from alerts import alert_runner
