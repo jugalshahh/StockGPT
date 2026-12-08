@@ -97,6 +97,33 @@ export function calculateSessionVWAP(data) {
   return out;
 }
 
+/**
+ * VWAP that restarts at the start of every anchor period (IST calendar): 'D' day/session, 'W' week (Mon),
+ * 'M' month, 'Y' year, 'ALL' never (cumulative over the loaded history). Bars with no volume don't move it.
+ */
+export function calculateAnchoredVWAP(data, anchor = 'D') {
+  if (!data || !data.length) return [];
+  const periodKey = (t) => {
+    if (anchor === 'ALL') return 0;
+    const day = istDay(t);
+    if (anchor === 'D') return day;
+    if (anchor === 'W') return Math.floor((day + 3) / 7);           // epoch day 0 is a Thursday
+    const dt = new Date((t + 19800) * 1000);                        // shift to IST, then read UTC fields
+    return anchor === 'M' ? dt.getUTCFullYear() * 12 + dt.getUTCMonth() : dt.getUTCFullYear();
+  };
+  const out = [];
+  let key = null, pv = 0, vol = 0;
+  for (const c of data) {
+    const k = periodKey(c.time);
+    if (k !== key) { key = k; pv = 0; vol = 0; }
+    const v = c.volume || 0;
+    pv += ((c.high + c.low + c.close) / 3) * v;
+    vol += v;
+    out.push({ time: c.time, value: vol ? pv / vol : (c.high + c.low + c.close) / 3 });
+  }
+  return out;
+}
+
 function emaValues(values, period) {
   const out = new Array(values.length).fill(null);
   const k = 2 / (period + 1);
