@@ -1,10 +1,25 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 
 /** Editable indicator parameters (EMA lengths, RSI, Supertrend, Bollinger Bands, MACD, Volume). */
 export default function IndicatorSettings({ ind, setInd, defaults, colorDefaults = {} }) {
   const DEFAULT_IND = defaults;
   const vol = { ...DEFAULT_IND.vol, ...ind.vol };
   const setVol = (key, value) => setInd((p) => ({ ...p, vol: { ...DEFAULT_IND.vol, ...p.vol, [key]: value } }));
+  // Fit the panel inside the chart area (it would otherwise be cut off at the bottom): scroll inside instead
+  const panelRef = useRef(null);
+  const [maxH, setMaxH] = useState(null);
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = panelRef.current;
+      if (!el) return;
+      const area = el.closest('[data-chart-workspace]');
+      const bottom = area ? area.getBoundingClientRect().bottom : window.innerHeight;
+      setMaxH(Math.max(180, Math.floor(bottom - el.getBoundingClientRect().top - 8)));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
   const colorOf = (key) => ind.colors?.[key] || colorDefaults[key] || '#ffffff';
   const setColor = (key, value) => setInd((p) => ({ ...p, colors: { ...(p.colors || {}), [key]: value } }));
   const COLOR_FIELDS = [
@@ -13,7 +28,8 @@ export default function IndicatorSettings({ ind, setInd, defaults, colorDefaults
     ['ST up', 'stUp'], ['ST down', 'stDown'], ['MACD', 'macd'], ['MACD signal', 'signal'],
   ];
   return (
-    <div className="absolute left-0 top-7 z-40 w-72 max-h-[70vh] overflow-y-auto bg-dark-800 border border-slate-700 rounded-xl shadow-2xl p-3 text-[11px] space-y-2" onMouseDown={(e) => e.stopPropagation()}>
+    <div ref={panelRef} style={maxH ? { maxHeight: maxH } : undefined}
+      className="absolute left-0 top-7 z-50 w-72 max-h-[70vh] overflow-y-auto overscroll-contain bg-dark-800 backdrop-blur-xl border border-slate-700 rounded-xl shadow-2xl shadow-black/60 p-3 text-[11px] space-y-2" onMouseDown={(e) => e.stopPropagation()}>
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-white">Indicator settings</span>
                     <button onClick={() => setInd(DEFAULT_IND)} className="text-[10px] text-slate-400 hover:text-white underline">Reset</button>
