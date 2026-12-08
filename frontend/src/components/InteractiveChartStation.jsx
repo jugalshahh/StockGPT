@@ -25,9 +25,15 @@ const DEFAULT_IND = {
   // TradingView-style Volume indicator options
   // v: bump when the defaults change so saved settings from an older version are replaced
   vol: { v: 2, ma: 20, showMA: false, prevClose: false, up: '#089981', down: '#f23645', opacity: 60, maColor: '#2962ff', height: 28, labels: true },
+  colors: {},   // user-picked line colours (empty = the theme's default for that indicator)
 };
+// Default colour of every indicator line for a chart theme (what "Reset" goes back to)
+const indicatorColorDefaults = (ct) => ({
+  ema1: ct.ema9, ema2: ct.ema21, ema3: ct.ema50, vwap: ct.vwap, bb: '#0ea5e9',
+  stUp: '#16a34a', stDown: '#dc2626', rsi: ct.rsi, macd: '#2962ff', signal: '#f97316',
+});
 const loadInd = () => {
-  try { const v = JSON.parse(localStorage.getItem('stockgpt_indicators') || '{}'); return { ...DEFAULT_IND, ...v, ema: v.ema || DEFAULT_IND.ema, bb: { ...DEFAULT_IND.bb, ...v.bb }, st: { ...DEFAULT_IND.st, ...v.st }, macd: { ...DEFAULT_IND.macd, ...v.macd }, vol: v.vol?.v === DEFAULT_IND.vol.v ? { ...DEFAULT_IND.vol, ...v.vol } : DEFAULT_IND.vol }; } catch { return DEFAULT_IND; }
+  try { const v = JSON.parse(localStorage.getItem('stockgpt_indicators') || '{}'); return { ...DEFAULT_IND, ...v, ema: v.ema || DEFAULT_IND.ema, bb: { ...DEFAULT_IND.bb, ...v.bb }, st: { ...DEFAULT_IND.st, ...v.st }, macd: { ...DEFAULT_IND.macd, ...v.macd }, colors: { ...(v.colors || {}) }, vol: v.vol?.v === DEFAULT_IND.vol.v ? { ...DEFAULT_IND.vol, ...v.vol } : DEFAULT_IND.vol }; } catch { return DEFAULT_IND; }
 };
 import { useTheme, getTheme, CHART_THEMES } from '../theme';
 
@@ -130,6 +136,8 @@ function InteractiveChartStation({
   const macdSignalRef = useRef(null);
   const macdHistRef = useRef(null);
   const theme = useTheme();
+  const colorDefaults = indicatorColorDefaults(CHART_THEMES[theme] || CHART_THEMES.dark);
+  const indColor = (k) => ind.colors?.[k] || colorDefaults[k];
 
   // References to keep plugin renderer synchronized with latest React state
   const drawingsRef = useRef(drawings);
@@ -651,6 +659,20 @@ function InteractiveChartStation({
     pluginRef.current?.requestUpdate?.();
   }, [theme]);
 
+  // 3c. Indicator line colours (user-picked in ⚙ settings, else the theme default). Runs after the theme effect
+  // and whenever the RSI / MACD panes are re-created, so a picked colour is never overwritten.
+  useEffect(() => {
+    ema9SeriesRef.current?.applyOptions({ color: indColor('ema1') });
+    ema21SeriesRef.current?.applyOptions({ color: indColor('ema2') });
+    ema50SeriesRef.current?.applyOptions({ color: indColor('ema3') });
+    vwapSeriesRef.current?.applyOptions({ color: indColor('vwap') });
+    [bbUpperRef, bbMidRef, bbLowerRef].forEach((r) => r.current?.applyOptions({ color: indColor('bb') }));
+    rsiSeriesRef.current?.applyOptions({ color: indColor('rsi') });
+    macdLineRef.current?.applyOptions({ color: indColor('macd') });
+    macdSignalRef.current?.applyOptions({ color: indColor('signal') });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [theme, JSON.stringify(ind.colors || {}), showRSI, showMACD]);
+
   // 4. Update Candles & Indicators Data
   const hasFittedRef = useRef(false);
   const currentCandleRef = useRef(null);
@@ -744,7 +766,8 @@ function InteractiveChartStation({
     // Supertrend (green below price in an uptrend, red above in a downtrend)
     if (stSeriesRef.current) {
       stSeriesRef.current.applyOptions({ visible: showST, title: `ST ${ind.st.period},${ind.st.mult}` });
-      stSeriesRef.current.setData(showST ? calculateSupertrend(uniqueCandles, ind.st.period, ind.st.mult).map(({ time, value, color }) => ({ time, value, color })) : []);
+      const stUp = indColor('stUp'), stDown = indColor('stDown');
+      stSeriesRef.current.setData(showST ? calculateSupertrend(uniqueCandles, ind.st.period, ind.st.mult).map(({ time, value, trend }) => ({ time, value, color: trend === 1 ? stUp : stDown })) : []);
     }
 
     // RSI
@@ -1379,7 +1402,7 @@ function InteractiveChartStation({
             <div className="relative">
               <button onClick={() => setShowIndSettings((v) => !v)} title="Indicator settings"
                 className={`px-1.5 py-0.5 rounded text-[11px] border ${showIndSettings ? 'border-blue-500 text-blue-300' : 'border-slate-700 text-slate-400 hover:text-white'}`}>⚙</button>
-              {showIndSettings && <IndicatorSettings ind={ind} setInd={setInd} defaults={DEFAULT_IND} />}
+              {showIndSettings && <IndicatorSettings ind={ind} setInd={setInd} defaults={DEFAULT_IND} colorDefaults={colorDefaults} />}
             </div>
           </div>
 
@@ -1457,7 +1480,7 @@ function InteractiveChartStation({
         {showMACD && (
           <div className="h-28 border-t border-slate-800 bg-dark-900/90 relative shrink-0">
             <div className="absolute top-1 left-3 text-[10px] font-mono text-indigo-400 font-semibold z-10">
-              MACD ({ind.macd.fast}, {ind.macd.slow}, {ind.macd.signal}) — <span className="text-[#2962ff]">MACD</span> · <span className="text-orange-400">Signal</span> · histogram
+              MACD ({ind.macd.fast}, {ind.macd.slow}, {ind.macd.signal}) — <span style={{ color: indColor('macd') }}>MACD</span> · <span style={{ color: indColor('signal') }}>Signal</span> · histogram
             </div>
             <div ref={macdContainerRef} className="w-full h-full" />
           </div>

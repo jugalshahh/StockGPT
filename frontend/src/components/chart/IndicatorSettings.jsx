@@ -1,12 +1,19 @@
 import React from 'react';
 
 /** Editable indicator parameters (EMA lengths, RSI, Supertrend, Bollinger Bands, MACD, Volume). */
-export default function IndicatorSettings({ ind, setInd, defaults }) {
+export default function IndicatorSettings({ ind, setInd, defaults, colorDefaults = {} }) {
   const DEFAULT_IND = defaults;
   const vol = { ...DEFAULT_IND.vol, ...ind.vol };
   const setVol = (key, value) => setInd((p) => ({ ...p, vol: { ...DEFAULT_IND.vol, ...p.vol, [key]: value } }));
+  const colorOf = (key) => ind.colors?.[key] || colorDefaults[key] || '#ffffff';
+  const setColor = (key, value) => setInd((p) => ({ ...p, colors: { ...(p.colors || {}), [key]: value } }));
+  const COLOR_FIELDS = [
+    [`EMA ${ind.ema[0]}`, 'ema1'], [`EMA ${ind.ema[1]}`, 'ema2'], [`EMA ${ind.ema[2]}`, 'ema3'],
+    ['VWAP', 'vwap'], ['Bollinger', 'bb'], ['RSI', 'rsi'],
+    ['ST up', 'stUp'], ['ST down', 'stDown'], ['MACD', 'macd'], ['MACD signal', 'signal'],
+  ];
   return (
-    <div className="absolute left-0 top-7 z-40 w-72 bg-dark-800 border border-slate-700 rounded-xl shadow-2xl p-3 text-[11px] space-y-2" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="absolute left-0 top-7 z-40 w-72 max-h-[70vh] overflow-y-auto bg-dark-800 border border-slate-700 rounded-xl shadow-2xl p-3 text-[11px] space-y-2" onMouseDown={(e) => e.stopPropagation()}>
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-white">Indicator settings</span>
                     <button onClick={() => setInd(DEFAULT_IND)} className="text-[10px] text-slate-400 hover:text-white underline">Reset</button>
@@ -32,6 +39,23 @@ export default function IndicatorSettings({ ind, setInd, defaults }) {
                       </div>
                     </div>
                   ))}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-slate-400 font-semibold">Line colours</span>
+                      {Object.keys(ind.colors || {}).length > 0 && (
+                        <button onClick={() => setInd((p) => ({ ...p, colors: {} }))} className="text-[10px] text-slate-400 hover:text-white underline">Default colours</button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-1.5">
+                      {COLOR_FIELDS.map(([label, key]) => (
+                        <label key={key} className="flex items-center gap-1.5 cursor-pointer" title={`Colour of ${label}`}>
+                          <input type="color" value={colorOf(key)} onChange={(e) => setColor(key, e.target.value)}
+                            className="w-6 h-6 bg-transparent border border-slate-700 rounded cursor-pointer p-0 shrink-0" />
+                          <span className="text-[10px] text-slate-300 truncate">{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
                   <div>
                     <div className="text-slate-400 font-semibold mb-1">Volume</div>
                     <div className="grid grid-cols-3 gap-1.5">

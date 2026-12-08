@@ -901,10 +901,11 @@ export default function App() {
         {/* Left / Center Trading Station */}
         <div className={`flex-1 flex flex-col overflow-hidden min-w-0 ${isMobile && mobileView === 'watchlist' ? 'hidden' : ''}`}>
           {/* Active Stock Details & Controls Header */}
-          <div className={`phone-wrap h-12 bg-dark-800 border-b border-slate-800 px-4 flex items-center justify-between shrink-0 ${isMobile && mobileView === 'positions' ? 'hidden' : ''}`}>
-            <div className="flex items-center gap-4">
+          <div className={`phone-wrap h-12 bg-dark-800 border-b border-slate-800 px-3 xl:px-4 flex items-center justify-between gap-3 shrink-0 ${isMobile && mobileView === 'positions' ? 'hidden' : ''}`}>
+            {/* Left side gives way first (min-w-0), so the timeframes and BUY/SELL are never pushed off screen */}
+            <div className="flex items-center gap-3 min-w-0 overflow-hidden">
               {/* Quick Symbol Switcher with Autocomplete */}
-              <div className="w-52">
+              <div className="w-40 xl:w-48 shrink-0">
                 <StockSearchAutocomplete
                   value={activeSymbol}
                   onChange={(sym) => {}}
@@ -913,7 +914,7 @@ export default function App() {
                 />
               </div>
 
-              <div>
+              <div className="hidden 2xl:block shrink-0">
                 {isActiveIndex ? (
                   <span className="text-[10px] font-mono text-amber-400 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded" title="Indices can be charted, watched, backtested and analysed, but not traded">
                     INDEX · VIEW ONLY
@@ -923,7 +924,7 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <span className="font-mono font-bold text-lg text-white">
                   {priceUnit}{activeTick.ltp?.toFixed(2)}
                 </span>
@@ -940,8 +941,8 @@ export default function App() {
                 )}
               </div>
 
-              {/* Day High / Low / Open */}
-              <div className="hidden xl:flex items-center gap-4 text-xs font-mono text-slate-400 ml-4 border-l border-slate-800 pl-4">
+              {/* Day High / Low / Open (only on wide screens, where it fits next to the timeframes and BUY/SELL) */}
+              <div className="hidden min-[1720px]:flex items-center gap-3 text-xs font-mono text-slate-400 ml-1 border-l border-slate-800 pl-3 shrink-0">
                 <span>O: <strong className="text-slate-200">{priceUnit}{activeTick.open?.toFixed(2)}</strong></span>
                 <span>H: <strong className="text-slate-200">{priceUnit}{activeTick.high?.toFixed(2)}</strong></span>
                 <span>L: <strong className="text-slate-200">{priceUnit}{activeTick.low?.toFixed(2)}</strong></span>
@@ -949,14 +950,14 @@ export default function App() {
             </div>
 
             {/* Timeframe Switcher & Buy/Sell Action Buttons */}
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 shrink-0">
               {/* Timeframe Buttons */}
               <div className="flex bg-dark-900 p-0.5 rounded-lg border border-slate-700">
                 {['1m', '5m', '15m', '1h', '2h', '4h', '1d', '1wk', '1mo', '1y'].map((tf) => (
                   <button
                     key={tf}
                     onClick={() => setTimeframe(tf)}
-                    className={`px-2.5 py-1 text-xs font-mono rounded font-medium transition-colors ${
+                    className={`px-1.5 xl:px-2 py-1 text-xs font-mono rounded font-medium transition-colors ${
                       timeframe === tf ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
                     }`}
                   >
@@ -971,7 +972,7 @@ export default function App() {
                 className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-medium transition-colors disabled:opacity-40 ${replay ? 'border-sky-500/60 bg-sky-600/20 text-sky-300' : 'border-slate-700 bg-dark-900 text-slate-300 hover:text-white hover:border-sky-500/40'}`}
               >
                 <History size={13} className="text-sky-400" />
-                <span className="hidden xl:inline">Replay</span>
+                <span className="hidden 2xl:inline">Replay</span>
               </button>
 
               {/* Quick Trade Triggers */}
