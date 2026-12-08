@@ -1318,9 +1318,10 @@ function InteractiveChartStation({
       </div>
 
       {/* Main Workspace (Chart + Indicators Ribbon + RSI) */}
-      <div className="flex-1 flex flex-col h-full relative overflow-hidden">
-        {/* Top Indicator Ribbon with TradingView-Style Candle OHLC Inspector */}
-        <div className="h-8 bg-dark-900/90 border-b border-slate-800/80 px-3 flex items-center justify-between text-xs z-10 shrink-0">
+      <div className="flex-1 flex flex-col h-full relative overflow-hidden" data-chart-workspace>
+        {/* Top Indicator Ribbon with TradingView-Style Candle OHLC Inspector (own layer above the chart, so the
+            settings dropdown opens over the candles instead of behind them) */}
+        <div className="h-8 bg-dark-900/90 border-b border-slate-800/80 px-3 flex items-center justify-between text-xs relative z-30 shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mr-1">Indicators:</span>
 
