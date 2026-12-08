@@ -27,7 +27,7 @@ async function serverCharges(action, quantity, price, product) {
  */
 export default function ReplayBar({ replay, setReplay, timeframe, symbol }) {
   const { full, idx, phase } = replay;
-  const daily = timeframe === '1d';
+  const daily = ['1d', '1wk', '1mo', '1y'].includes(timeframe);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(2);
   const [qty, setQty] = useState(10);

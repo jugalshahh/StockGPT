@@ -203,7 +203,7 @@ export default function App() {
     if (!prev) return;
     setSignalMarkers(prev);
     setActiveSymbol(prev.symbol);
-    if (['1m', '5m', '15m', '1h', '1d'].includes(prev.interval)) setTimeframe(prev.interval);
+    if (['1m', '5m', '15m', '1h', '1d', '1wk'].includes(prev.interval)) setTimeframe(prev.interval);
   };
 
   // Modal State
@@ -330,7 +330,10 @@ export default function App() {
   // Candles: per symbol+timeframe client cache, so switching timeframe paints instantly from memory while a fresh
   // copy loads in the background. A sequence number drops responses for a symbol/timeframe you've left
   // (otherwise a slow 1m reply could land after you switched to 5m and overwrite the chart).
-  const CANDLE_PERIOD = { '1m': '7d', '5m': '60d', '15m': '60d', '1h': '730d', '2h': '730d', '4h': '730d', '1d': '5y' };
+  // Button labels: minutes stay lower-case (1m) so they can't be confused with 1 month (1M), like TradingView
+  const TF_LABEL = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '2h': '2H', '4h': '4H', '1d': '1D', '1wk': '1W', '1mo': '1M', '1y': '1Y' };
+  const CANDLE_PERIOD = { '1m': '7d', '5m': '60d', '15m': '60d', '1h': '730d', '2h': '730d', '4h': '730d', '1d': '5y',
+    '1wk': 'max', '1mo': 'max', '1y': 'max' };
   const candleCacheRef = useRef(new Map());          // `${sym}|${tf}` -> { candles, at }
   const candleReqRef = useRef(0);
   const viewRef = useRef({ sym: activeSymbol, tf: timeframe });
@@ -949,7 +952,7 @@ export default function App() {
             <div className="flex items-center gap-3">
               {/* Timeframe Buttons */}
               <div className="flex bg-dark-900 p-0.5 rounded-lg border border-slate-700">
-                {['1m', '5m', '15m', '1h', '2h', '4h', '1d'].map((tf) => (
+                {['1m', '5m', '15m', '1h', '2h', '4h', '1d', '1wk', '1mo', '1y'].map((tf) => (
                   <button
                     key={tf}
                     onClick={() => setTimeframe(tf)}
@@ -957,7 +960,7 @@ export default function App() {
                       timeframe === tf ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {tf.toUpperCase()}
+                    {TF_LABEL[tf] || tf.toUpperCase()}
                   </button>
                 ))}
               </div>

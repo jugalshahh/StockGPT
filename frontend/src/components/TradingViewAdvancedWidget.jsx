@@ -15,6 +15,9 @@ export default function TradingViewAdvancedWidget({ symbol = 'RELIANCE', interva
       case '15m': return '15';
       case '1h': return '60';
       case '1d': return 'D';
+      case '1wk': return 'W';
+      case '1mo': return 'M';
+      case '1y': return '12M';
       default: return '5';
     }
   };

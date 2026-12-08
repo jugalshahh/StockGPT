@@ -374,7 +374,8 @@ class MarketDataProvider:
         q["is_simulated"] = True
         return q
 
-    _CANDLE_TTL = {"1m": 20, "2m": 30, "5m": 60, "15m": 120, "30m": 180, "1h": 300, "2h": 300, "4h": 600, "1d": 900, "1wk": 3600}
+    _CANDLE_TTL = {"1m": 20, "2m": 30, "5m": 60, "15m": 120, "30m": 180, "1h": 300, "2h": 300, "4h": 600, "1d": 900, "1wk": 3600,
+                   "1mo": 3600, "1y": 3600}
     # Short Yahoo window used to top up an already-cached series (instead of re-downloading 7-60 days)
     _INCREMENTAL_PERIOD = {"1m": "1d", "5m": "5d", "15m": "5d", "1h": "5d", "1d": "5d"}
 
@@ -531,6 +532,8 @@ class MarketDataProvider:
             elif interval == "4h":
                 fetch_interval = "1h"
                 aggregate_hours = 4
+            elif interval == "1y":
+                fetch_interval = "1mo"   # Yahoo has no yearly bars: build them from monthly ones
 
             # Never ask for more history than Yahoo keeps for this interval (it would return nothing)
             max_period = self._YAHOO_MAX_PERIOD.get(interval)
@@ -565,6 +568,21 @@ class MarketDataProvider:
                     "close": round(float(row["Close"]), 2),
                     "volume": int(row["Volume"]) if "Volume" in row else 0
                 })
+
+            if interval == "1y" and raw_candles:
+                ist = timezone(timedelta(hours=5, minutes=30))
+                years: Dict[int, Dict[str, Any]] = {}
+                for c in raw_candles:
+                    y = datetime.fromtimestamp(c["time"], ist).year
+                    bar = years.get(y)
+                    if bar is None:
+                        years[y] = dict(c)
+                    else:
+                        bar["high"] = max(bar["high"], c["high"])
+                        bar["low"] = min(bar["low"], c["low"])
+                        bar["close"] = c["close"]
+                        bar["volume"] += c["volume"]
+                return [years[y] for y in sorted(years)]
 
             if aggregate_hours > 1 and raw_candles:
                 # Build 2h/4h bars from 1h bars per trading day (like TradingView/Kite): buckets restart at each

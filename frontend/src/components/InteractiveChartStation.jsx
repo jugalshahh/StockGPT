@@ -18,7 +18,7 @@ import {
   Undo2,
   Redo2
 } from 'lucide-react';
-import { calculateEMA, calculateRSI, calculateSessionVWAP, calculateBollinger, calculateMACD, calculateSupertrend, padToCandles } from '../utils/indicators';
+import { calculateEMA, calculateRSI, calculateAnchoredVWAP, calculateBollinger, calculateMACD, calculateSupertrend, padToCandles } from '../utils/indicators';
 
 const DEFAULT_IND = {
   ema: [9, 21, 50], rsi: 14, bb: { period: 20, mult: 2 }, st: { period: 10, mult: 3 }, macd: { fast: 12, slow: 26, signal: 9 },
@@ -31,7 +31,7 @@ const loadInd = () => {
 };
 import { useTheme, getTheme, CHART_THEMES } from '../theme';
 
-import { TradingViewDrawingsPlugin, makeTimeMapper, resolveDrawing, logicalToPixel } from './chart/drawingsPlugin';
+import { TradingViewDrawingsPlugin, makeTimeMapper, resolveDrawing, logicalToPixel, rectangleHandles, fibExtent, positionHandles } from './chart/drawingsPlugin';
 import IndicatorSettings from './chart/IndicatorSettings';
 
 // Volume indicator helpers
@@ -89,7 +89,7 @@ function InteractiveChartStation({
   const rsiChartRef = useRef(null);
   const rsiSeriesRef = useRef(null);
 
-  // Active Tool state: 'select', 'trendline', 'ray', 'rectangle', 'fibonacci'
+  // Active Tool state: 'select', 'trendline', 'ray', 'rectangle', 'fibonacci', 'long', 'short'
   const [activeTool, setActiveTool] = useState('select');
 
   // Hovered Candle State for TradingView-style OHLC bar inspection
@@ -140,6 +140,7 @@ function InteractiveChartStation({
 
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
+  const hoveredIdRef = useRef(null);   // drawing under the mouse: shows its handles (like TradingView)
 
   const dragHandleRef = useRef(dragHandle);
   dragHandleRef.current = dragHandle;
@@ -417,7 +418,7 @@ function InteractiveChartStation({
     const plugin = new TradingViewDrawingsPlugin(
       () => drawingsRef.current,
       () => currentDrawingRef.current,
-      () => ({ selectedId: selectedIdRef.current })
+      () => ({ selectedId: selectedIdRef.current, hoveredId: hoveredIdRef.current })
     );
     candleSeries.attachPrimitive(plugin);
     pluginRef.current = plugin;
@@ -720,14 +721,18 @@ function InteractiveChartStation({
       ema50SeriesRef.current.applyOptions({ title: `EMA ${ind.ema[2]}` });
     }
 
-    // VWAP
-    // Indices (NIFTY 50, SENSEX...) report no volume, so VWAP doesn't exist for them: hide it
-    // Session VWAP is an intraday measure (resets each day) - on daily+ charts it isn't defined, like TradingView
-    const intradayBars = uniqueCandles.length > 1 && uniqueCandles[1].time - uniqueCandles[0].time < 86400;
-    const hasVolume = uniqueCandles.some((c) => (c.volume || 0) > 0) && intradayBars;
+    // VWAP. Indices (NIFTY 50, SENSEX...) report no volume, so VWAP doesn't exist for them: hide it.
+    // It restarts each session on intraday charts; on daily and longer charts a one-bar session would just trace the
+    // candles, so it's anchored to a longer period instead (month on 1D, year on 1W, whole history on 1M/1Y).
+    const hasVolume = uniqueCandles.some((c) => (c.volume || 0) > 0);
+    const barStep = uniqueCandles.length > 1 ? uniqueCandles[uniqueCandles.length - 1].time - uniqueCandles[uniqueCandles.length - 2].time : 0;
+    const vwapAnchor = barStep && barStep < 86400 ? 'D' : barStep < 4 * 86400 ? 'M' : barStep < 20 * 86400 ? 'Y' : 'ALL';
     if (vwapSeriesRef.current) {
-      vwapSeriesRef.current.applyOptions({ visible: showVWAP && hasVolume });
-      vwapSeriesRef.current.setData(showVWAP && hasVolume ? calculateSessionVWAP(uniqueCandles) : []);
+      vwapSeriesRef.current.applyOptions({
+        visible: showVWAP && hasVolume,
+        title: vwapAnchor === 'D' ? 'VWAP' : `VWAP (${vwapAnchor === 'ALL' ? 'all' : vwapAnchor})`,
+      });
+      vwapSeriesRef.current.setData(showVWAP && hasVolume ? calculateAnchoredVWAP(uniqueCandles, vwapAnchor) : []);
     }
 
     // Bollinger Bands
@@ -883,20 +888,22 @@ function InteractiveChartStation({
       const y2 = series.priceToCoordinate(d.p2);
       if (x1 == null || y1 == null) continue;
 
+      if (d.temp) continue;
       if (d.type === 'trendline' || d.type === 'fibonacci') {
         if (x2 == null || y2 == null) continue;
-        if (Math.hypot(coords.x - x1, coords.y - y1) < 10) return { drawingId: d.id, handle: 'p1' };
-        if (Math.hypot(coords.x - x2, coords.y - y2) < 10) return { drawingId: d.id, handle: 'p2' };
+        if (Math.hypot(coords.x - x1, coords.y - y1) < 9) return { drawingId: d.id, handle: 'resize', set: { l: 1, p: 1 }, cursor: 'pointer' };
+        if (Math.hypot(coords.x - x2, coords.y - y2) < 9) return { drawingId: d.id, handle: 'resize', set: { l: 2, p: 2 }, cursor: 'pointer' };
       } else if (d.type === 'rectangle') {
         if (x2 == null || y2 == null) continue;
-        const corners = [
-          { handle: 'corner_1', x: x1, y: y1 },
-          { handle: 'corner_2', x: x2, y: y2 },
-          { handle: 'corner_3', x: x1, y: y2 },
-          { handle: 'corner_4', x: x2, y: y1 },
-        ];
-        for (const c of corners) {
-          if (Math.hypot(coords.x - c.x, coords.y - c.y) < 10) return { drawingId: d.id, handle: c.handle };
+        // 4 corners (resize both ways) + 4 edge midpoints (top/bottom: up-down only, left/right: sideways only)
+        for (const h of rectangleHandles(x1, y1, x2, y2)) {
+          if (Math.hypot(coords.x - h.x, coords.y - h.y) < 9) return { drawingId: d.id, handle: 'resize', set: h.set, cursor: h.cursor };
+        }
+      } else if (d.type === 'long' || d.type === 'short') {
+        const yT = series.priceToCoordinate(d.p2), yS = series.priceToCoordinate(d.p3);
+        if (x2 == null || yT == null || yS == null) continue;
+        for (const h of positionHandles(x1, x2, y1, yT, yS)) {
+          if (Math.hypot(coords.x - h.x, coords.y - h.y) < 9) return { drawingId: d.id, handle: 'resize', set: h.set, cursor: h.cursor };
         }
       }
       // Horizontal lines have no resize handle: grabbing the line anywhere moves it (see findBodyAtCoords)
@@ -933,11 +940,22 @@ function InteractiveChartStation({
         if (Math.hypot(coords.x - (x1 + param * C), coords.y - (y1 + param * D)) < 8) return d;
       } else if (d.type === 'rectangle') {
         if (x2 == null || y2 == null) continue;
-        if (coords.x >= Math.min(x1, x2) - 4 && coords.x <= Math.max(x1, x2) + 4 &&
-            coords.y >= Math.min(y1, y2) - 4 && coords.y <= Math.max(y1, y2) + 4) return d;
+        const xl = Math.min(x1, x2), xr = Math.max(x1, x2), yt = Math.min(y1, y2), yb = Math.max(y1, y2);
+        const inX = coords.x >= xl - 5 && coords.x <= xr + 5;
+        const inY = coords.y >= yt - 5 && coords.y <= yb + 5;
+        // Only the border counts (the inside stays free for panning the chart), unless the box is already selected
+        const onBorder = (inX && (Math.abs(coords.y - yt) < 5 || Math.abs(coords.y - yb) < 5))
+          || (inY && (Math.abs(coords.x - xl) < 5 || Math.abs(coords.x - xr) < 5));
+        if (onBorder || (d.id === selectedIdRef.current && inX && inY)) return d;
+      } else if (d.type === 'long' || d.type === 'short') {
+        const yT = series.priceToCoordinate(d.p2), yS = series.priceToCoordinate(d.p3);
+        if (x2 == null || yT == null || yS == null) continue;
+        const top = Math.min(y1, yT, yS), bottom = Math.max(y1, yT, yS);
+        if (coords.x >= Math.min(x1, x2) - 4 && coords.x <= Math.max(x1, x2) + 4 && coords.y >= top - 4 && coords.y <= bottom + 4) return d;
       } else if (d.type === 'fibonacci') {
-        if (y2 == null) continue;
-        if (coords.y >= Math.min(y1, y2) - 5 && coords.y <= Math.max(y1, y2) + 5 && coords.x >= Math.min(x1, x2 ?? x1) - 20) return d;
+        if (x2 == null || y2 == null) continue;
+        const { left, right } = fibExtent(x1, x2);
+        if (coords.y >= Math.min(y1, y2) - 5 && coords.y <= Math.max(y1, y2) + 5 && coords.x >= left - 5 && coords.x <= right + 5) return d;
       }
     }
     return null;
@@ -979,6 +997,22 @@ function InteractiveChartStation({
     const newId = `d_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
     const point = { l1: coords.logical, p1: coords.price, t1: coords.time, l2: coords.logical, p2: coords.price, t2: coords.time };
 
+    // Long / Short Position: one click places it with a default 1:2 risk/reward (drag the handles to adjust)
+    if (activeTool === 'long' || activeTool === 'short') {
+      const series = candleSeriesRef.current;
+      const isLong = activeTool === 'long';
+      const priceAt = (dy, fallbackPct) => series.coordinateToPrice(coords.y + dy) ?? coords.price * (1 - fallbackPct);
+      const target = isLong ? priceAt(-70, -0.02) : priceAt(70, 0.02);
+      const stop = isLong ? priceAt(35, 0.01) : priceAt(-35, -0.01);
+      const l2 = coords.logical + 25;
+      const newD = { id: newId, type: activeTool, l1: coords.logical, t1: coords.time, l2, t2: getMapper().toTime(l2),
+        p1: coords.price, p2: target, p3: stop };
+      updateDrawings([...drawings, newD]);
+      setSelectedId(newD.id);
+      setActiveTool('select');
+      return;
+    }
+
     // Horizontal line: one click places it
     if (activeTool === 'ray') {
       const newD = { id: newId, type: 'ray', ...point };
@@ -1009,13 +1043,14 @@ function InteractiveChartStation({
             const o = dragHandle.orig;
             const dL = coords.logical - dragHandle.startL; // shift by bars, so the shape keeps its size on screen
             const dP = coords.price - dragHandle.startP;
-            return { ...d, ...at(1, o.l1 + dL, o.p1 + dP), ...at(2, o.l2 + dL, o.p2 + dP) };
+            return { ...d, ...at(1, o.l1 + dL, o.p1 + dP), ...at(2, o.l2 + dL, o.p2 + dP), ...(o.p3 != null ? { p3: o.p3 + dP } : {}) };
           }
-          if (handle === 'p1' || handle === 'corner_1') return { ...d, ...at(1, coords.logical, coords.price) };
-          if (handle === 'p2' || handle === 'corner_2') return { ...d, ...at(2, coords.logical, coords.price) };
-          if (handle === 'corner_3') return { ...d, l1: coords.logical, t1: coords.time, p2: coords.price };
-          if (handle === 'corner_4') return { ...d, l2: coords.logical, t2: coords.time, p1: coords.price };
-          return d;
+          const set = dragHandle.set;
+          if (!set) return d;
+          const upd = { ...d };
+          if (set.l) { upd[`l${set.l}`] = coords.logical; upd[`t${set.l}`] = coords.time; }   // edge: only its side moves
+          if (set.p) upd[`p${set.p}`] = coords.price;
+          return upd;
         })
       );
       pluginRef.current?.requestUpdate();
@@ -1032,8 +1067,23 @@ function InteractiveChartStation({
     // C. Select mode: resize cursor on handles, move cursor on a shape
     if (activeTool === 'select') {
       const list = resolvedDrawings();
-      setCursorStyle(findHandleAtCoords(coords, list) ? 'crosshair' : findBodyAtCoords(coords, list) ? 'move' : 'default');
+      const handle = findHandleAtCoords(coords, list);
+      const body = handle ? null : findBodyAtCoords(coords, list);
+      setCursorStyle(handle ? handle.cursor : body ? 'move' : 'default');
+      const hovered = handle?.drawingId || body?.id || null;
+      if (hovered !== hoveredIdRef.current) {
+        hoveredIdRef.current = hovered;
+        pluginRef.current?.requestUpdate();
+      }
     }
+  };
+
+  const handleMouseLeave = () => {
+    if (hoveredIdRef.current) {
+      hoveredIdRef.current = null;
+      pluginRef.current?.requestUpdate();
+    }
+    handleMouseUp();
   };
 
   const handleMouseUp = () => {
@@ -1174,6 +1224,32 @@ function InteractiveChartStation({
           <Layers size={16} />
         </button>
 
+        <button
+          onClick={() => setActiveTool('long')}
+          title="Long Position (click to place, drag handles for target / stop)"
+          className={`p-2 rounded-lg transition-colors ${
+            activeTool === 'long' ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40' : 'text-slate-400 hover:text-emerald-300 hover:bg-slate-800'
+          }`}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.4">
+            <rect x="2" y="2" width="12" height="7" rx="1" fill="rgba(8,153,129,0.35)" stroke="#089981" />
+            <rect x="2" y="9" width="12" height="5" rx="1" fill="rgba(242,54,69,0.3)" stroke="#f23645" />
+          </svg>
+        </button>
+
+        <button
+          onClick={() => setActiveTool('short')}
+          title="Short Position (click to place, drag handles for target / stop)"
+          className={`p-2 rounded-lg transition-colors ${
+            activeTool === 'short' ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40' : 'text-slate-400 hover:text-rose-300 hover:bg-slate-800'
+          }`}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.4">
+            <rect x="2" y="2" width="12" height="5" rx="1" fill="rgba(242,54,69,0.3)" stroke="#f23645" />
+            <rect x="2" y="7" width="12" height="7" rx="1" fill="rgba(8,153,129,0.35)" stroke="#089981" />
+          </svg>
+        </button>
+
         <div className="h-px w-6 bg-slate-800 my-1" />
 
         {/* Undo */}
@@ -1311,7 +1387,9 @@ function InteractiveChartStation({
           <div className="flex items-center gap-2 text-slate-500 text-[11px] font-mono">
             {activeTool !== 'select' ? (
               <span className="text-amber-400 font-sans font-medium animate-pulse">
-                Click & drag on chart to draw {activeTool} (Chart pan paused)
+                {activeTool === 'long' || activeTool === 'short'
+                  ? `Click on the chart to place a ${activeTool} position at that price`
+                  : `Click & drag on chart to draw ${activeTool} (Chart pan paused)`}
               </span>
             ) : dragHandle ? (
               <span className="text-emerald-400 font-sans font-medium animate-pulse">
@@ -1319,7 +1397,7 @@ function InteractiveChartStation({
               </span>
             ) : selectedId ? (
               <span className="text-blue-400 font-sans font-medium">
-                Drawing selected — Drag any circle handle to extend/move edges
+                Drawing selected — drag a corner or edge handle to resize, the border to move
               </span>
             ) : null}
             <span>Drawings: {drawings.length}</span>
@@ -1349,13 +1427,17 @@ function InteractiveChartStation({
 
         {/* Candlestick Chart Area + Interactive Drawing Event Layer */}
         <div
-          className={`flex-1 w-full relative min-h-[300px] ${
-            dragHandle?.handle === 'move' ? 'cursor-grabbing' : activeTool !== 'select' || dragHandle !== null ? 'cursor-crosshair' : cursorStyle === 'crosshair' ? 'cursor-crosshair' : cursorStyle === 'move' ? 'cursor-move' : ''
-          }`}
+          className="flex-1 w-full relative min-h-[300px]"
+          style={{
+            cursor: dragHandle?.handle === 'move' ? 'grabbing'
+              : dragHandle?.cursor ? dragHandle.cursor
+              : activeTool !== 'select' ? 'crosshair'
+              : cursorStyle !== 'default' ? cursorStyle : undefined,
+          }}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
+          onMouseLeave={handleMouseLeave}
         >
           {/* Lightweight Charts Canvas with Built-in Drawing Primitive */}
           <div ref={chartContainerRef} className="absolute inset-0 w-full h-full" />
