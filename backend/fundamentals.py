@@ -361,6 +361,13 @@ def get_company(symbol: str, with_detail: bool = True) -> Dict:
                     row = r
             except Exception as e:
                 logger.warning("Statements for %s unavailable: %s", sym, e)
+        if detail and detail.get("quarterly"):
+            try:                                   # keep every quarter: the history grows past Yahoo's window
+                import exchange_feed
+                shares = (row.market_cap_cr * 1e7 / row.price) if row.market_cap_cr and row.price else None
+                exchange_feed.store_quarters(sym, detail["quarterly"], shares)
+            except Exception as e:
+                logger.warning("Could not store quarters for %s: %s", sym, e)
     return serialize(row, detail)
 
 

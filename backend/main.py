@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 # Ensure environment variables are loaded immediately on backend start
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
-from fastapi import FastAPI, Depends, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, Depends, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 import hmac
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -26,6 +26,7 @@ from routers.alerts import router as alerts_router
 from routers.fno import router as fno_router
 from routers.fundamentals import router as fundamentals_router
 from routers.notifications import router as notifications_router
+from routers.exchange import router as exchange_router
 from market_data import market_data
 from streamer import stream_manager
 from news_service import news_service
@@ -142,6 +143,7 @@ app.include_router(alerts_router)
 app.include_router(fno_router)
 app.include_router(fundamentals_router)
 app.include_router(notifications_router)
+app.include_router(exchange_router)
 
 @app.on_event("startup")
 def on_startup():
@@ -196,6 +198,10 @@ def on_startup():
     import fundamentals
     if fundamentals.background_enabled() and os.environ.get("DISABLE_NEWS_REFRESH") != "1":
         fundamentals.refresher.start()
+    # NSE filings, insider trades and results notices: poll NSE's public RSS feeds and keep every item
+    import exchange_feed
+    if exchange_feed.background_enabled():
+        exchange_feed.collector.start()
     # Telegram bot (only when TELEGRAM_BOT_TOKEN is set): links chats to accounts for alert delivery
     if os.environ.get("DISABLE_TELEGRAM") != "1":
         import notify
@@ -464,6 +470,42 @@ def trigger_earnings_sync():
         return {"status": "SUCCESS", "message": f"Synchronized {count} corporate events from NSE"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+# ==================== NSE EXCHANGE DATA (admin) ====================
+
+@app.post("/api/admin/exchange/sync", dependencies=[Depends(require_admin)])
+def exchange_sync_now():
+    """Poll NSE's RSS feeds once, now."""
+    import exchange_feed
+    return {"added": exchange_feed.collector.run_once(), "status": exchange_feed.collector.status}
+
+
+def _import(kind: str, csv_text: str):
+    import exchange_feed
+    fn = {"insider": exchange_feed.import_insider_csv, "announcements": exchange_feed.import_announcements_csv,
+          "quarters": exchange_feed.import_quarters_csv}[kind]
+    try:
+        return fn(csv_text)
+    except exchange_feed.ExchangeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/admin/import/insider", dependencies=[Depends(require_admin)])
+def import_insider(csv_text: str = Body(..., media_type="text/csv")):
+    """The CSV from NSE's website: Corporate filings > Insider trading > Download (.csv)."""
+    return _import("insider", csv_text)
+
+
+@app.post("/api/admin/import/announcements", dependencies=[Depends(require_admin)])
+def import_announcements(csv_text: str = Body(..., media_type="text/csv")):
+    """The CSV from NSE's website: Corporate filings > Announcements > Download (.csv)."""
+    return _import("announcements", csv_text)
+
+
+@app.post("/api/admin/import/quarters", dependencies=[Depends(require_admin)])
+def import_quarters(csv_text: str = Body(..., media_type="text/csv")):
+    """Quarterly results: symbol, period_end, revenue_cr, operating_profit_cr, net_profit_cr, eps."""
+    return _import("quarters", csv_text)
 
 @app.websocket("/ws/market-data")
 async def websocket_market_data(websocket: WebSocket):

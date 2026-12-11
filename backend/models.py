@@ -650,6 +650,70 @@ class NewsFetchLog(SQLModel, table=True):
 # -------------------------------------------------------------
 # DATABASE ENGINE
 # -------------------------------------------------------------
+class ExchangeFiling(SQLModel, table=True):
+    """Every NSE corporate filing the collector has seen (announcements, corporate actions, results notices,
+    insider disclosures), kept so a company's filing history grows past NSE's short RSS window."""
+    __tablename__ = "exchange_filing"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    uid: str = Field(index=True, unique=True)          # sha1 of feed + link + title + pubDate
+    symbol: Optional[str] = Field(default=None, index=True)
+    company: str = Field(default="")
+    category: str = Field(default="announcement", index=True)   # announcement, corporate_action, results, insider
+    subject: str = Field(default="")
+    details: str = Field(default="")
+    published_at: Optional[datetime] = Field(default=None, index=True)   # UTC
+    published_raw: str = Field(default="")
+    link: str = Field(default="")
+    source: str = Field(default="NSE RSS")
+    fetched_at: datetime = Field(default_factory=get_utc_now)
+
+
+class InsiderTrade(SQLModel, table=True):
+    """One transaction from an NSE insider-trading disclosure (SEBI PIT regulation 7(2)), parsed from its XBRL."""
+    __tablename__ = "insider_trade"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    uid: str = Field(index=True, unique=True)          # xbrl link + context, or an import row hash
+    symbol: str = Field(index=True)
+    company: str = Field(default="")
+    person: str = Field(default="")
+    person_category: str = Field(default="")
+    instrument: str = Field(default="")
+    txn_type: str = Field(default="")                   # Buy, Sell, Pledge, Revoke, Invoke ...
+    mode: str = Field(default="")                       # Market Purchase, ESOP, Off Market ...
+    qty: Optional[float] = Field(default=None)
+    value_inr: Optional[float] = Field(default=None)
+    before_qty: Optional[float] = Field(default=None)
+    before_pct: Optional[float] = Field(default=None)
+    after_qty: Optional[float] = Field(default=None)
+    after_pct: Optional[float] = Field(default=None)
+    trade_from: Optional[str] = Field(default=None)
+    trade_to: Optional[str] = Field(default=None)
+    intimated_on: Optional[str] = Field(default=None)
+    exchange: str = Field(default="")
+    filed_at: Optional[datetime] = Field(default=None, index=True)       # UTC
+    xbrl_url: str = Field(default="")
+    source: str = Field(default="NSE XBRL")
+    fetched_at: datetime = Field(default_factory=get_utc_now)
+
+
+class QuarterResult(SQLModel, table=True):
+    """Quarterly results kept forever: every quarter Yahoo returns is stored, so the history grows past Yahoo's
+    ~5 quarters, and quarters imported from a results file (NSE/BSE download, Screener export) fill the past."""
+    __tablename__ = "quarter_result"
+    __table_args__ = (UniqueConstraint("symbol", "period_end", name="uq_quarter_sym_period"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    symbol: str = Field(index=True)
+    period_end: str = Field(index=True)                 # YYYY-MM-DD
+    revenue_cr: Optional[float] = Field(default=None)
+    operating_profit_cr: Optional[float] = Field(default=None)
+    ebitda_cr: Optional[float] = Field(default=None)
+    net_profit_cr: Optional[float] = Field(default=None)
+    eps: Optional[float] = Field(default=None)
+    eps_basis: str = Field(default="")                  # reported, or approx (net profit / shares outstanding)
+    source: str = Field(default="Yahoo Finance")
+    updated_at: datetime = Field(default_factory=get_utc_now)
+
+
 # Production MUST set DATABASE_URL to a persistent Postgres database (e.g. Neon / Supabase / Render Postgres).
 # Render's free web-service disk is wiped on every restart/redeploy, which previously deleted all users & trades.
 # Without DATABASE_URL we fall back to a local SQLite file for development.
