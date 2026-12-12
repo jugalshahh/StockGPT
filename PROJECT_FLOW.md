@@ -224,3 +224,9 @@ npm run build
 - **Current State (2026-11-17)**: All features above implemented and tested (47 tests). **Deployment action required:** set `DATABASE_URL` on Render to a persistent Postgres, otherwise accounts are still wiped on restart. Existing users must log in once (old sessions had no token). `TATAMOTORS` replaced by `MARUTI` in default lists (Yahoo no longer serves it).
 - **Previous State**: Simulator is fully turned down when market is closed. When closed, backend does not drift prices or broadcast synthetic ticks, and frontend displays `MARKET CLOSED` with charts completely frozen to authentic closing levels. All 10 unit tests and 7 integration tests pass. Frontend builds cleanly.
 - **Rule for Future Sessions**: Before touching any code, read `PROJECT_FLOW.md`. After making any changes or removing features, log the update in Section 7 of `PROJECT_FLOW.md`.
+
+## Strategy Lab · Backtest history (2026-12-13)
+- **What**: saved backtest runs, so the Autopilot bot's night-lab PDF can be verified in Strategy Lab.
+- **Backend**: `backtest_history.py` (run IDs like `BT-7F3K2Q9X`, save, 30-day pruning); new table `backtest_run` (model `BacktestRun`, auto-created). `POST /api/backtest/run` accepts optional `save_history`, `batch`, `source`; a run is saved only when `save_history` is true and the request is logged in (normal web runs are not saved). New: `GET /api/backtest/history/batches`, `GET /api/backtest/history` (own runs), `GET /api/backtest/history/{run_id}` (public by ID).
+- **Frontend**: Strategy Lab header **History** button (`strategy-lab/BacktestHistory.jsx`): batches, runs, open by ID; an opened run can be re-run with the same inputs and shows saved vs live side by side.
+- **Storage**: full result kept except the equity curve, thinned to 250 points.

@@ -806,3 +806,24 @@ def create_db_and_tables():
             except Exception:
                 pass
     _add_missing_columns()
+
+
+class BacktestRun(SQLModel, table=True):
+    """A saved backtest for Strategy Lab history (e.g. the Autopilot bot's night lab).
+    Written only when a backtest request sets save_history; see backtest_history.py."""
+    __tablename__ = "backtest_run"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    run_id: str = Field(index=True, unique=True)
+    user_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    source: str = Field(default="web", index=True)      # bot | web
+    batch: str = Field(default="", index=True)          # e.g. night-lab-2026-12-12
+    symbol: str = Field(default="", index=True)
+    mode: str = Field(default="preset")
+    preset: str = Field(default="")
+    label: str = Field(default="")
+    interval: str = Field(default="1d")
+    period: str = Field(default="1y")
+    request_json: str = Field(default="{}")
+    summary_json: str = Field(default="{}")
+    result_json: str = Field(default="{}")
+    created_at: datetime = Field(default_factory=get_utc_now, index=True)
