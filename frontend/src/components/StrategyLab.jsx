@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity, Play, X, Code2, ListChecks, Sparkles, Upload, FileCode, CheckCircle2, AlertTriangle,
-  Loader2, Save, Trash2, BookMarked, ChevronDown, ChevronRight, RotateCcw, Bell
+  Loader2, Save, Trash2, BookMarked, ChevronDown, ChevronRight, RotateCcw, Bell, History, Bot
 } from 'lucide-react';
 import CreateAlertModal from './alerts/CreateAlertModal';
 import { apiFetch, getToken } from '../api';
 import StockSearchAutocomplete from './StockSearchAutocomplete';
 import BacktestResults from './strategy-lab/BacktestResults';
+import BacktestHistory from './strategy-lab/BacktestHistory';
 
 const DEFAULT_SETTINGS = {
   initial_capital: 100000,
@@ -49,6 +50,76 @@ function ValidationBadge({ state }) {
   return <span className="flex items-start gap-1 text-[10px] text-rose-300"><AlertTriangle size={11} className="mt-px shrink-0" /> {state.error}</span>;
 }
 
+// ---- Backtest history: banner for an opened saved run + saved-vs-live comparison ----
+const COMPARE_ROWS = [
+  ['Trades', 'total_trades', 0, ''],
+  ['Win rate', 'win_rate', 2, '%'],
+  ['Profit factor', 'profit_factor', 2, ''],
+  ['Total return', 'total_return_pct', 2, '%'],
+  ['Max drawdown', 'max_drawdown_pct', 2, '%'],
+  ['Net profit', 'total_net_profit', 0, ' ₹'],
+  ['Data from', 'start', null, ''],
+  ['Data to', 'end', null, '']
+];
+
+function sameValue(a, b, digits) {
+  if (digits === null) return String(a ?? '') === String(b ?? '');
+  if (a === null || a === undefined || b === null || b === undefined) return a === b;
+  return Math.abs(Number(a) - Number(b)) <= Math.max(0.011, Math.abs(Number(a)) * 0.0005);
+}
+
+function SavedRunPanel({ run, compare, onRerun, onClose, rerunning }) {
+  const when = run.created_at ? new Date(run.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '';
+  const st = run.request?.settings || {};
+  const allMatch = compare && COMPARE_ROWS.every(([, k, d]) => sameValue(compare.saved[k], compare.live[k], d));
+  return (
+    <div className="mb-4 border border-blue-500/40 bg-blue-500/5 rounded-xl p-3 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="flex items-center gap-1.5 text-xs font-bold text-white">
+          {run.source === 'bot' ? <Bot size={13} className="text-blue-300" /> : <History size={13} className="text-blue-300" />}
+          Saved run <span className="font-mono text-blue-300">{run.run_id}</span>
+        </span>
+        <span className="text-[11px] text-slate-400">{run.source === 'bot' ? 'by Autopilot bot' : 'saved'} · {when}{run.batch ? ` · ${run.batch}` : ''}</span>
+        <div className="ml-auto flex gap-1.5">
+          <button onClick={onRerun} disabled={rerunning} className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 text-[11px] font-bold text-white">
+            {rerunning ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />} Re-run now with same settings
+          </button>
+          <button onClick={onClose} className="px-2 py-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800" aria-label="Close saved run"><X size={13} /></button>
+        </div>
+      </div>
+      <div className="text-[10px] text-slate-400 font-mono">
+        {run.symbol} · {run.label} · {run.interval} · {run.period} · capital ₹{Number(st.initial_capital || 100000).toLocaleString('en-IN')} · size {st.position_size_pct ?? 95}% · slippage {st.slippage_bps ?? 5} bps · stop {st.stop_loss_pct ?? 0}%
+      </div>
+      {compare && (
+        <div className="overflow-x-auto">
+          <div className={`text-[11px] font-semibold mb-1 ${allMatch ? 'text-emerald-400' : 'text-amber-300'}`}>
+            {allMatch ? '✓ Live re-run matches the saved result exactly.' : 'Some numbers differ. If the "Data from / to" dates differ, the period window has moved since the run was saved (2y ends today), so small differences are expected.'}
+          </div>
+          <table className="text-[11px] w-full max-w-xl">
+            <thead className="text-slate-400"><tr><th className="text-left py-1 pr-3 font-semibold">Metric</th><th className="text-right py-1 px-3 font-semibold">Saved</th><th className="text-right py-1 px-3 font-semibold">Live now</th><th /></tr></thead>
+            <tbody>
+              {COMPARE_ROWS.map(([label, k, d, suf]) => {
+                const a = compare.saved[k];
+                const b = compare.live[k];
+                const fmt = (v) => (v === null || v === undefined ? '–' : d === null ? String(v) : `${Number(v).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d })}${suf}`);
+                const ok = sameValue(a, b, d);
+                return (
+                  <tr key={k} className="border-t border-slate-800">
+                    <td className="py-1 pr-3 text-slate-300">{label}</td>
+                    <td className="py-1 px-3 text-right text-white font-mono">{fmt(a)}</td>
+                    <td className="py-1 px-3 text-right text-white font-mono">{fmt(b)}</td>
+                    <td className={`py-1 pl-2 ${ok ? 'text-emerald-400' : 'text-amber-300'}`}>{ok ? '✓' : '≠'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose, onShowSignals, onAlertCreated }) {
   const [catalogue, setCatalogue] = useState(null);
   const [alertDraft, setAlertDraft] = useState(null);
@@ -71,6 +142,9 @@ export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose, onShow
   const [result, setResult] = useState(null);
   const [saved, setSaved] = useState([]);
   const [saveName, setSaveName] = useState('');
+  const [view, setView] = useState('lab'); // lab | history
+  const [savedRun, setSavedRun] = useState(null);
+  const [compare, setCompare] = useState(null);
   const fileRef = useRef(null);
   const lastFocused = useRef('entry');
   const isLoggedIn = Boolean(getToken());
@@ -118,11 +192,38 @@ export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose, onShow
       if (mode === 'python') body.code = code;
       const res = await apiFetch('/api/backtest/run', { method: 'POST', body, auth: false, timeoutMs: 90000 });
       setResult(res.data);
+      setCompare(savedRun && sameInputs(savedRun.request, body) ? { saved: savedRun.result || savedRun.summary || {}, live: res.data } : null);
     } catch (e) {
       setError(e.message);
     } finally {
       setLoading(false);
     }
+  };
+
+  const sameInputs = (saved, body) => {
+    if (!saved) return false;
+    const keys = ['symbol', 'interval', 'period', 'mode'];
+    if (keys.some((k) => String(saved[k] ?? '') !== String(body[k] ?? ''))) return false;
+    if (body.mode === 'preset' && String(saved.preset || '') !== String(body.preset || '')) return false;
+    const ss = saved.settings || {};
+    return Object.keys(ss).every((k) => String(ss[k]) === String((body.settings || {})[k]));
+  };
+
+  const openRun = (run) => {
+    const req = run.request || {};
+    setMode(req.mode || 'preset');
+    if (req.preset) setPreset(req.preset);
+    if (req.symbol) setSymbol(req.symbol);
+    if (req.interval) setBarInterval(req.interval);
+    if (req.period) setPeriod(req.period);
+    if (req.mode === 'rules') { setEntryRule(req.entry_rule || ''); setExitRule(req.exit_rule || ''); setShortEntry(req.short_entry_rule || ''); setShortExit(req.short_exit_rule || ''); }
+    if (req.mode === 'python') setCode(req.code || '');
+    setSettings({ ...DEFAULT_SETTINGS, ...(req.settings || {}) });
+    setSavedRun(run);
+    setCompare(null);
+    setResult(run.result || null);
+    setError('');
+    setView('lab');
   };
 
   const onUpload = (e) => {
@@ -183,6 +284,13 @@ export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose, onShow
             <h2 className="font-bold text-sm text-white">Strategy Lab</h2>
             <p className="text-[11px] text-slate-400 truncate">Write rules in plain text or upload a Python script — backtested with no look-ahead, Indian charges and slippage.</p>
           </div>
+          <button
+            onClick={() => setView((v) => (v === 'history' ? 'lab' : 'history'))}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${view === 'history' ? 'border-blue-500 bg-blue-500/10 text-white' : 'border-slate-700 text-slate-300 hover:text-white hover:border-slate-500'}`}
+            title="Backtests saved by the Autopilot bot"
+          >
+            <History size={14} /> History
+          </button>
           <button onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800" aria-label="Close"><X size={17} /></button>
         </div>
 
@@ -391,8 +499,21 @@ export default function StrategyLab({ activeSymbol = 'RELIANCE', onClose, onShow
                   <AlertTriangle size={14} className="mt-px shrink-0" /> {error}
                 </div>
               )}
-              {result ? (
-                <BacktestResults r={result} />
+              {view === 'history' ? (
+                <BacktestHistory onOpenRun={openRun} />
+              ) : result ? (
+                <>
+                  {savedRun && (
+                    <SavedRunPanel
+                      run={savedRun}
+                      compare={compare}
+                      rerunning={loading}
+                      onRerun={run}
+                      onClose={() => { setSavedRun(null); setCompare(null); }}
+                    />
+                  )}
+                  <BacktestResults r={result} />
+                </>
               ) : (
                 !loading && (
                   <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 gap-2 py-16">

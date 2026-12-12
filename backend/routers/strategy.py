@@ -3,12 +3,14 @@ import json
 import threading
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlmodel import Session, select
 
-from auth import get_current_user, get_session
-from models import SavedStrategy, User, get_utc_now
+import backtest_history as history
+from auth import decode_token, get_current_user, get_session
+from models import BacktestRun, SavedStrategy, User, get_utc_now
 from strategy import service
 from strategy.sandbox import StrategyCodeError, validate_code
 
@@ -30,6 +32,10 @@ class BacktestRequest(BaseModel):
     short_exit_rule: str = ""
     code: str = ""
     settings: Optional[Dict[str, Any]] = None
+    # backtest history (optional; nothing is saved unless save_history is true and the request is logged in)
+    save_history: bool = False
+    batch: str = ""                   # e.g. "night-lab-2026-12-12"
+    source: str = "web"               # web | bot
     # legacy fields from the old Strategy Lab
     strategy: Optional[str] = None
     initial_capital: Optional[float] = None
@@ -58,7 +64,8 @@ def backtest_catalogue():
 
 
 @router.post("/api/backtest/run")
-def run_backtest(req: BacktestRequest):
+def run_backtest(req: BacktestRequest, authorization: Optional[str] = Header(default=None),
+                 session: Session = Depends(get_session)):
     mode, preset = req.mode, req.preset
     settings = dict(req.settings or {})
     if req.strategy and not preset and mode == "preset":
@@ -73,6 +80,9 @@ def run_backtest(req: BacktestRequest):
             entry_rule=req.entry_rule, exit_rule=req.exit_rule, short_entry_rule=req.short_entry_rule,
             short_exit_rule=req.short_exit_rule, code=req.code, settings=settings,
         )
+        if req.save_history:
+            req.preset = preset
+            data = _save_to_history(req, settings, data, authorization, session)
         return {"status": "SUCCESS", "data": data}
     except service.BacktestError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -143,3 +153,61 @@ def delete_strategy(strategy_id: int, user: User = Depends(get_current_user), se
     session.delete(row)
     session.commit()
     return {"status": "SUCCESS"}
+
+
+# ---------------------------------------------------------------- backtest history
+def _save_to_history(req: BacktestRequest, settings: Dict[str, Any], data: Dict[str, Any],
+                     authorization: Optional[str], session: Session) -> Dict[str, Any]:
+    """Save a finished backtest; a failure here never fails the backtest itself."""
+    try:
+        user_id = history.optional_user_id(authorization, session, User, decode_token)
+        if not user_id:
+            return {**data, "history_note": "Log in to save backtests to your history."}
+        req.settings = settings
+        run_id = history.save_run(session, BacktestRun, user_id, req, data, get_utc_now())
+        return {**data, "run_id": run_id}
+    except Exception as e:  # pragma: no cover - logged, never fatal
+        session.rollback()
+        print(f"[backtest-history] not saved: {e}")
+        return data
+
+
+@router.get("/api/backtest/history/batches")
+def history_batches(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    """Groups of saved runs (one per night-lab run, plus anything saved by hand)."""
+    last = func.max(BacktestRun.created_at)
+    rows = session.exec(
+        select(BacktestRun.batch, BacktestRun.source, func.count(BacktestRun.id), func.min(BacktestRun.created_at), last)
+        .where(BacktestRun.user_id == user.id)
+        .group_by(BacktestRun.batch, BacktestRun.source)
+        .order_by(last.desc()).limit(100)
+    ).all()
+    return [{"batch": b or "", "source": src, "runs": n,
+             "first_at": f.isoformat() if f else None, "last_at": l.isoformat() if l else None}
+            for b, src, n, f, l in rows]
+
+
+@router.get("/api/backtest/history")
+def history_list(batch: Optional[str] = None, symbol: Optional[str] = None,
+                 limit: int = Query(300, ge=1, le=1000), offset: int = Query(0, ge=0),
+                 user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    """Saved runs of the logged-in account, newest first (summaries only)."""
+    q = select(BacktestRun).where(BacktestRun.user_id == user.id)
+    if batch is not None:
+        q = q.where(BacktestRun.batch == batch)
+    if symbol:
+        q = q.where(BacktestRun.symbol == symbol.upper().strip())
+    rows = session.exec(q.order_by(BacktestRun.created_at.desc(), BacktestRun.id.desc())
+                        .offset(offset).limit(limit)).all()
+    return [history.row_meta(r) for r in rows]
+
+
+@router.get("/api/backtest/history/{run_id}")
+def history_get(run_id: str, session: Session = Depends(get_session)):
+    """One saved run by its ID, with the exact inputs and the engine's result. Open to anyone who has the
+    ID (IDs are random), so a run can be checked from any account."""
+    rid = history.normalise_run_id(run_id)
+    row = session.exec(select(BacktestRun).where(BacktestRun.run_id == rid)).first()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"No saved backtest with ID {rid}.")
+    return history.row_full(row)
