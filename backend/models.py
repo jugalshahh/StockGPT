@@ -720,7 +720,14 @@ class QuarterResult(SQLModel, table=True):
 BACKEND_DIR = Path(__file__).resolve().parent
 DB_PATH = BACKEND_DIR / "paper_trading.db"
 
+def _use_temp_db() -> bool:
+    """USE_TEMP_DB=1 runs on a throwaway SQLite file even when DATABASE_URL is set (e.g. while the Postgres
+    provider is over its free quota), without having to delete the DATABASE_URL secret."""
+    return os.environ.get("USE_TEMP_DB", "").strip() == "1"
+
 def _resolve_database_url() -> str:
+    if _use_temp_db():
+        return "sqlite:////tmp/paper_trading.db"   # /tmp is always writable in the container
     url = (os.environ.get("DATABASE_URL") or "").strip()
     if not url:
         return f"sqlite:///{DB_PATH.as_posix()}"
@@ -754,7 +761,7 @@ def storage_is_temporary() -> bool:
     """True when accounts will be wiped on the next restart: SQLite on a host with a throwaway disk
     (Render sets RENDER=true). Local SQLite on your own machine is persistent."""
     import os
-    return IS_SQLITE and bool(os.environ.get("RENDER"))
+    return IS_SQLITE and (bool(os.environ.get("RENDER")) or _use_temp_db())
 
 def _add_missing_columns():
     """Tiny, portable migration: add any model column missing from an existing table."""
