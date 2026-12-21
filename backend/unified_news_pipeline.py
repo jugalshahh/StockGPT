@@ -93,7 +93,14 @@ class UnifiedNewsIntelligencePipeline:
                     self.sync_all_sources()
                 except Exception as e:
                     logger.error(f"Background news refresh failed: {e}")
-                time.sleep(interval_seconds)
+                # Every 10 min in market hours; hourly otherwise (nights, weekends, holidays), so the database
+                # gets idle stretches and a serverless Postgres can scale to zero between refreshes
+                try:
+                    import market_clock
+                    open_now = market_clock.is_market_open()
+                except Exception:
+                    open_now = True
+                time.sleep(interval_seconds if open_now else max(interval_seconds, 3600))
 
         threading.Thread(target=_loop, name="news-refresher", daemon=True).start()
 
