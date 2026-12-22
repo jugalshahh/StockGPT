@@ -289,6 +289,12 @@ export default function App() {
       console.error('Failed to fetch watchlist:', e.message);
     }
   };
+  // The screener can add stocks to the watchlist: refresh the panel when it does
+  useEffect(() => {
+    const onChange = () => fetchWatchlist();
+    window.addEventListener('stockgpt:watchlist-changed', onChange);
+    return () => window.removeEventListener('stockgpt:watchlist-changed', onChange);
+  });
 
   const fetchPortfolio = async () => {
     if (!currentUser) return;

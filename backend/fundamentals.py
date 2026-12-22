@@ -120,6 +120,52 @@ def estimate_market_cap_cr(row: Dict) -> Optional[float]:
     return None
 
 
+def _epoch_date(v) -> Optional[str]:
+    try:
+        return datetime.fromtimestamp(int(v), timezone(timedelta(hours=5, minutes=30))).date().isoformat() if v else None
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+_ANALYST = {"strong_buy": "Strong buy", "buy": "Buy", "hold": "Neutral", "underperform": "Sell", "sell": "Strong sell"}
+
+
+def parse_extra(info: Dict) -> Dict:
+    """Extra Yahoo fields for the live screener, stored as JSON (new fields need no schema change). Pure function."""
+    def cr(k):
+        v = _num(info.get(k))
+        return None if v is None else round(v / CRORE, 0)
+
+    now = _utcnow().timestamp()
+    earn = None
+    for k in ("earningsTimestampStart", "earningsTimestamp", "earningsTimestampEnd"):
+        v = _num(info.get(k))
+        if v and v > now - 86400:
+            earn = _epoch_date(v)
+            break
+    analysts = _num(info.get("numberOfAnalystOpinions"))
+    out = {
+        "shares": _num(info.get("sharesOutstanding")) or _num(info.get("impliedSharesOutstanding")),
+        "float_shares": _num(info.get("floatShares")),
+        "gross_margin": _pct(info.get("grossMargins")),
+        "ebitda_margin": _pct(info.get("ebitdaMargins")),
+        "ebitda_cr": cr("ebitda"),
+        "fcf_cr": cr("freeCashflow"),
+        "total_debt_cr": cr("totalDebt"),
+        "total_cash_cr": cr("totalCash"),
+        "quick_ratio": _r(info.get("quickRatio")),
+        "payout_ratio": _pct(info.get("payoutRatio")),
+        "dividend_rate": _r(info.get("dividendRate") or info.get("trailingAnnualDividendRate")),
+        "ev_revenue": _r(info.get("enterpriseToRevenue")),
+        "target_price": _r(info.get("targetMeanPrice")),
+        "analyst_mean": _r(info.get("recommendationMean")),
+        "analyst_count": int(analysts) if analysts else None,
+        "analyst_rating": _ANALYST.get((info.get("recommendationKey") or "").lower(), ""),
+        "next_earnings": earn,
+    }
+    return {k: v for k, v in out.items() if v not in (None, "")}
+
+
 def parse_info(info: Dict) -> Dict:
     """Map Yahoo's `info` dict to our snapshot columns (pure function, unit-tested)."""
     price = _num(info.get("currentPrice")) or _num(info.get("regularMarketPrice")) or _num(info.get("previousClose"))
@@ -167,6 +213,7 @@ def parse_info(info: Dict) -> Dict:
         "summary": info.get("longBusinessSummary") or "",
         "website": info.get("website") or "",
         "employees": info.get("fullTimeEmployees"),
+        "extra_json": json.dumps(parse_extra(info)),
     }
 
 
@@ -372,7 +419,7 @@ def get_company(symbol: str, with_detail: bool = True) -> Dict:
 
 
 def serialize(row: Fundamentals, detail: Optional[Dict] = None) -> Dict:
-    d = row.model_dump(exclude={"detail_json"})
+    d = row.model_dump(exclude={"detail_json", "extra_json"})
     d["from_high_pct"] = round((1 - row.price / row.high_52w) * 100, 2) if row.price and row.high_52w else None
     if row.promoter_pct is not None or row.institution_pct is not None:
         p, i = row.promoter_pct or 0.0, row.institution_pct or 0.0
@@ -463,6 +510,7 @@ class FundamentalsRefresher:
 
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fund") as pool:
                 list(pool.map(one, todo))
+            self._refresh_extended(syms, rows)
             self.progress["finished_at"] = _utcnow().isoformat()
             if todo:
                 logger.info("Fundamentals refreshed: %s ok, %s failed", self.progress["done"] - self.progress["failed"],
@@ -470,6 +518,39 @@ class FundamentalsRefresher:
             return self.progress
         finally:
             self.running = False
+
+
+    def _refresh_extended(self, universe_syms, rows):
+        """The live screener covers every NSE stock: keep a lighter daily snapshot (no statements) for the rest too."""
+        if os.environ.get("SCREENER_ALL_FUNDAMENTALS", "1") != "1":
+            return
+        try:
+            import screener_live
+            for _ in range(30):                       # the screener loads NSE's full list shortly after start-up
+                if screener_live.live.universe:
+                    break
+                time.sleep(10)
+            others = [x for x in screener_live.live.symbols() if x not in universe_syms]
+        except Exception as e:
+            logger.warning("Extended fundamentals skipped: %s", e)
+            return
+        todo = [x for x in others if _is_stale(rows.get(x))]
+        if not todo:
+            return
+        self.progress.update(extended_total=len(todo), extended_done=0)
+
+        def one(sym):
+            try:
+                refresh_symbol(sym, in_universe=False)
+            except Exception:
+                pass
+            finally:
+                self.progress["extended_done"] += 1
+                time.sleep(0.5)
+
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="fund-x") as pool:
+            list(pool.map(one, todo))
+        logger.info("Extended fundamentals refreshed for %s stocks", len(todo))
 
 
 refresher = FundamentalsRefresher()
