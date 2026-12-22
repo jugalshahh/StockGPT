@@ -282,6 +282,7 @@ class Fundamentals(SQLModel, table=True):
     summary: str = Field(default="")
     detail_json: str = Field(default="")        # statements + shareholding + profile (filled on first detail view)
     detail_updated_at: Optional[datetime] = None
+    extra_json: str = Field(default="")         # extra Yahoo fields for the live screener (JSON)
     error: str = Field(default="")
     updated_at: Optional[datetime] = Field(default=None, index=True)
 
