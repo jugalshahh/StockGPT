@@ -259,6 +259,14 @@ def _should_check(alert, now: float) -> bool:
     return market_clock.is_trading_day(d) and 15 * 60 + 30 <= d.hour * 60 + d.minute <= 15 * 60 + 45
 
 
+def _in_alert_window(now: float) -> bool:
+    """Alerts can only fire on a trading day between the open and shortly after the close (1d alerts at 15:35).
+    Outside that window the loop skips the database entirely, so a serverless Postgres (Neon) can scale to zero
+    instead of being woken every 15 seconds all night."""
+    d = datetime.fromtimestamp(now, tz=IST)
+    return market_clock.is_trading_day(d) and 9 * 60 + 10 <= d.hour * 60 + d.minute <= 16 * 60
+
+
 class AlertRunner:
     def __init__(self):
         self._thread: Optional[threading.Thread] = None
@@ -279,6 +287,8 @@ class AlertRunner:
         from models import StrategyAlert, engine
         while not self._stop.wait(LOOP_SECONDS):
             now = time.time()
+            if not _in_alert_window(now):
+                continue
             try:
                 with Session(engine) as s:
                     alerts = s.exec(select(StrategyAlert).where(StrategyAlert.active == True)).all()  # noqa: E712
