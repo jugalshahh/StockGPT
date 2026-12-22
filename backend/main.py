@@ -25,6 +25,7 @@ from routers.strategy import router as strategy_router
 from routers.alerts import router as alerts_router
 from routers.fno import router as fno_router
 from routers.fundamentals import router as fundamentals_router
+from routers.screener import router as screener_router
 from routers.notifications import router as notifications_router
 from routers.exchange import router as exchange_router
 from market_data import market_data
@@ -142,6 +143,7 @@ app.include_router(strategy_router)
 app.include_router(alerts_router)
 app.include_router(fno_router)
 app.include_router(fundamentals_router)
+app.include_router(screener_router)
 app.include_router(notifications_router)
 app.include_router(exchange_router)
 
@@ -198,6 +200,10 @@ def on_startup():
     import fundamentals
     if fundamentals.background_enabled() and os.environ.get("DISABLE_NEWS_REFRESH") != "1":
         fundamentals.refresher.start()
+    # Live screener: every NSE stock, prices refreshed about once a minute in market hours
+    import screener_live
+    if screener_live.background_enabled() and os.environ.get("DISABLE_NEWS_REFRESH") != "1":
+        screener_live.live.start()
     # NSE filings, insider trades and results notices: poll NSE's public RSS feeds and keep every item
     import exchange_feed
     if exchange_feed.background_enabled():
