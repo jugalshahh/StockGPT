@@ -318,18 +318,20 @@ def _normalise_frame(df: pd.DataFrame, ticker_to_sym: Dict[str, str]) -> Dict[st
     return out
 
 
-def download(symbols: List[str], start: Optional[date] = None, period: Optional[str] = None) -> Dict[str, pd.DataFrame]:
+def download(symbols: List[str], start: Optional[date] = None, period: Optional[str] = None, batch: int = 0,
+             threads: int = 8, pause: float = 0.5) -> Dict[str, pd.DataFrame]:
     """Batched daily candles for many symbols. Failed tickers simply come back empty (NaN)."""
     import yfinance as yf
+    batch = batch or BATCH
     frames: Dict[str, List[pd.DataFrame]] = {k: [] for k in ("open", "high", "low", "close", "volume")}
-    for i in range(0, len(symbols), BATCH):
-        chunk = symbols[i:i + BATCH]
+    for i in range(0, len(symbols), batch):
+        chunk = symbols[i:i + batch]
         t2s = {_yahoo(s): s for s in chunk}
         for attempt in range(3):
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    kw = dict(interval="1d", auto_adjust=False, actions=False, progress=False, threads=8,
+                    kw = dict(interval="1d", auto_adjust=False, actions=False, progress=False, threads=threads,
                               group_by="column", timeout=20)
                     if start is not None:
                         kw["start"] = start.isoformat()
@@ -345,7 +347,7 @@ def download(symbols: List[str], start: Optional[date] = None, period: Optional[
                 wait = 30 if "Rate" in type(e).__name__ or "Too Many" in msg else 3
                 logger.warning("Yahoo batch %s-%s failed (%s), retry in %ss", i, i + len(chunk), msg[:120], wait)
                 time.sleep(wait)
-        time.sleep(0.5)                                  # be gentle with Yahoo
+        time.sleep(pause)                                # be gentle with Yahoo
     out = {}
     for k, parts in frames.items():
         if parts:
@@ -916,6 +918,7 @@ class LiveScreener:
         self.error = ""
         self._fund_cache: Tuple[float, Dict[str, Dict[str, Any]]] = (0.0, {})
         self._started = False
+        self.last_history_try = 0.0
 
     # ---- lifecycle
     def start(self):
@@ -933,8 +936,7 @@ class LiveScreener:
             logger.warning("Screener universe: %s NSE stocks", len(self.universe))
             self._load_cache()
             self.live_sweep()                        # prices for every stock within a minute of start-up
-            if not self._cache_fresh():
-                self.load_history()
+            self.load_history(only_missing=self._cache_fresh())
         except Exception as e:
             self.error = str(e)[:300]
             logger.exception("Screener start-up failed")
@@ -950,6 +952,9 @@ class LiveScreener:
                     last_reload_day = now.date()
                     self.universe = load_universe() or self.universe
                     self.load_history()              # picks up splits/bonuses (Yahoo re-adjusts old bars)
+                elif (len(self.with_history()) < len(self.universe) * 0.95
+                      and time.time() - self.last_history_try > 900):
+                    self.load_history(only_missing=True)       # Yahoo throttled part of the download: fill gaps
                 elif is_market_open(now):
                     t0 = time.time()
                     self.live_sweep()
@@ -993,27 +998,47 @@ class LiveScreener:
     def symbols(self) -> List[str]:
         return sorted(self.universe.keys())
 
-    def load_history(self):
+    def with_history(self, min_bars: int = 30) -> set:
+        close = self.frames.get("close") if self.frames else None
+        if close is None or close.empty:
+            return set()
+        counts = close.notna().sum()
+        return set(counts[counts >= min_bars].index)
+
+    def load_history(self, only_missing: bool = False):
+        """Three years of daily bars. Yahoo throttles big bursts, so stocks that come back empty are retried in
+        smaller, slower batches; whatever arrives is kept (merged), and the loop fills remaining gaps later."""
         syms = self.symbols()
         if not syms:
             return
         t0 = time.time()
         start = _now_ist().date() - timedelta(days=int(365.25 * HISTORY_YEARS) + 10)
+        todo = [x for x in syms if x not in self.with_history()] if only_missing else syms
+        if not todo:
+            return
         self.phase = "loading history" if not self._table else self.phase
-        frames = download(syms, start=start)
-        close = frames.get("close")
-        got = int(close.notna().any().sum()) if close is not None else 0
-        if got > len(syms) * 0.5:
-            with self._lock:
-                # keep today's live bar if the history download didn't include it yet
-                self.frames = merge_frames(frames, {k: v.loc[v.index > frames["close"].index[-1]]
-                                                    for k, v in self.frames.items()} if self.frames else {})
-                self.history_loaded_at = datetime.now(timezone.utc)
+        got_any = False
+        for attempt in range(4):
+            if attempt:
+                time.sleep(20 * attempt)
+            kw = {} if attempt == 0 and not only_missing else {"batch": 40, "threads": 3, "pause": 2.0}
+            frames = download(todo, start=start, **kw)
+            close = frames.get("close")
+            if close is not None and not close.empty:
+                got = set(close.columns[close.notna().sum() >= 30])
+                if got:
+                    got_any = True
+                    with self._lock:
+                        self.frames = merge_frames(self.frames, frames) if self.frames else frames
+                todo = [x for x in todo if x not in got]
+            if len(todo) <= max(20, len(syms) * 0.02):
+                break
+        if got_any:
+            self.history_loaded_at = datetime.now(timezone.utc)
             self._save_cache()
-            logger.warning("Screener history: %s stocks x %s bars in %.0fs", got, close.shape[0], time.time() - t0)
-        else:
-            logger.error("Screener history download looked incomplete (%s of %s stocks); keeping previous data",
-                         got, len(syms))
+        self.last_history_try = time.time()
+        logger.warning("Screener history: %s of %s stocks have history (%s still missing) after %.0fs",
+                       len(self.with_history()), len(syms), len(todo), time.time() - t0)
         self.recompute()
 
     def live_sweep(self, full_bars: bool = False):
@@ -1104,6 +1129,7 @@ class LiveScreener:
                 "with_fundamentals": sum(1 for r in rows if r.get("roe") is not None or r.get("profit_margin") is not None),
                 "last_bar_date": close.index[-1].date().isoformat() if close is not None and len(close) else None,
                 "history_bars": int(close.shape[0]) if close is not None else 0,
+                "with_history": len(self.with_history()),
                 "history_loaded_at": iso(self.history_loaded_at), "last_live_at": iso(self.last_live_at),
                 "last_compute_at": iso(self.last_compute_at), "sweep_seconds": self.last_sweep_seconds,
                 "live_source": self.live_source, "error": self.error,
