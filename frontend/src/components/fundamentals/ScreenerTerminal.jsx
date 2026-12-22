@@ -1,21 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { X, Loader2, Filter, Plus, Trash2, ArrowUpDown, Building2, LineChart } from 'lucide-react';
+import { X, Loader2, Filter, Building2, LineChart } from 'lucide-react';
 import { apiFetch } from '../../api';
+import ScreenerPro from './ScreenerPro';
 
 const num = (v, d = 2) => (v === null || v === undefined ? '—' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: d }));
 const cr = (v) => (v === null || v === undefined ? '—' : `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr`);
 
-const PRESETS = {
-  'Quality compounders': { roe: { min: 18 }, debt_to_equity: { max: 0.5 }, earnings_growth: { min: 10 } },
-  'Value picks': { pe: { max: 15 }, pb: { max: 2.5 }, dividend_yield: { min: 1 } },
-  'High dividend': { dividend_yield: { min: 3 } },
-  'Debt free large caps': { market_cap_cr: { min: 50000 }, debt_to_equity: { max: 0.1 } },
-  'Growth at fair price': { revenue_growth: { min: 15 }, peg: { max: 1.5 } },
-  'Near 52-week low': { from_high_pct: { min: 30 } },
-};
-const COLUMNS = ['market_cap_cr', 'price', 'pe', 'pb', 'roe', 'roce', 'debt_to_equity', 'dividend_yield', 'revenue_growth', 'promoter_pct'];
-
-/** Fundamentals screener over the Nifty 500 plus a company fundamentals page (ratios, statements, shareholding). */
+/** Live stock screener over every NSE stock plus a company fundamentals page (ratios, statements, shareholding). */
 export default function ScreenerTerminal({ onClose, initialSymbol, onOpenChart }) {
   const [tab, setTab] = useState(initialSymbol ? 'company' : 'screener');
   const [symbol, setSymbol] = useState(initialSymbol || '');
@@ -28,10 +19,10 @@ export default function ScreenerTerminal({ onClose, initialSymbol, onOpenChart }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div className="w-full max-w-7xl h-[92vh] bg-dark-900 border border-slate-700/70 rounded-xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-[1680px] h-[94vh] bg-dark-900 border border-slate-700/70 rounded-xl shadow-2xl flex flex-col overflow-hidden">
         <div className="flex items-center gap-2 px-4 py-2.5 border-b border-slate-800">
           <Filter size={15} className="text-emerald-400" />
-          <h2 className="text-sm font-semibold text-slate-100">Fundamentals &amp; Screener</h2>
+          <h2 className="text-sm font-semibold text-slate-100">Stock Screener &amp; Fundamentals</h2>
           <div className="ml-4 flex gap-1">
             {[['screener', 'Screener'], ['company', symbol ? `Company · ${symbol}` : 'Company']].map(([k, l]) => (
               <button key={k} onClick={() => setTab(k)} className={`px-3 py-1 rounded-md text-xs ${tab === k ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40' : 'text-slate-400 hover:text-slate-200 border border-transparent'}`}>{l}</button>
@@ -40,112 +31,9 @@ export default function ScreenerTerminal({ onClose, initialSymbol, onOpenChart }
           <button onClick={onClose} className="ml-auto p-1.5 rounded hover:bg-slate-800 text-slate-400" aria-label="Close"><X size={16} /></button>
         </div>
         <div className="flex-1 min-h-0 overflow-hidden">
-          {tab === 'screener' ? <Screener onOpen={openCompany} /> : <Company symbol={symbol} setSymbol={setSymbol} onOpenChart={onOpenChart} />}
+          {tab === 'screener' ? <ScreenerPro onOpen={openCompany} onOpenChart={onOpenChart} /> : <Company symbol={symbol} setSymbol={setSymbol} onOpenChart={onOpenChart} />}
         </div>
       </div>
-    </div>
-  );
-}
-
-function Screener({ onOpen }) {
-  const [filters, setFilters] = useState({});
-  const [sector, setSector] = useState('');
-  const [q, setQ] = useState('');
-  const [sort, setSort] = useState({ by: 'market_cap_cr', order: 'desc' });
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState('');
-  const [addField, setAddField] = useState('pe');
-
-  const load = useCallback(async () => {
-    setLoading(true); setErr('');
-    try {
-      const qs = new URLSearchParams({ filters: JSON.stringify(filters), sort: sort.by, order: sort.order, limit: '300' });
-      if (sector) qs.set('sector', sector);
-      if (q.trim()) qs.set('q', q.trim());
-      setData(await apiFetch(`/api/screener?${qs}`, { auth: false, timeoutMs: 30000 }));
-    } catch (e) { setErr(e.message); } finally { setLoading(false); }
-  }, [filters, sector, q, sort]);
-  useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
-
-  const fields = data?.fields || {};
-  const setBound = (f, b, v) => setFilters((p) => ({ ...p, [f]: { ...p[f], [b]: v === '' ? undefined : Number(v) } }));
-  const toggleSort = (by) => setSort((s) => ({ by, order: s.by === by && s.order === 'desc' ? 'asc' : 'desc' }));
-
-  return (
-    <div className="h-full flex flex-col lg:flex-row min-h-0">
-      <aside className="lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800 p-3 space-y-3 overflow-y-auto max-h-[40vh] lg:max-h-none">
-        <div>
-          <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1.5">Presets</div>
-          <div className="flex flex-wrap gap-1">
-            {Object.entries(PRESETS).map(([name, f]) => (
-              <button key={name} onClick={() => setFilters(f)} className="px-2 py-1 rounded text-[11px] bg-slate-800/70 hover:bg-slate-700 text-slate-300">{name}</button>
-            ))}
-          </div>
-        </div>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or symbol" className="w-full bg-dark-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200" />
-        <select value={sector} onChange={(e) => setSector(e.target.value)} className="w-full bg-dark-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200">
-          <option value="">All sectors</option>
-          {(data?.sectors || []).map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
-        <div className="space-y-2">
-          {Object.keys(filters).map((f) => (
-            <div key={f} className="bg-dark-950/60 border border-slate-800 rounded p-2">
-              <div className="flex items-center justify-between text-[11px] text-slate-300 mb-1">
-                <span>{fields[f]?.label || f} {fields[f]?.unit && <span className="text-slate-500">({fields[f].unit})</span>}</span>
-                <button onClick={() => setFilters((p) => { const n = { ...p }; delete n[f]; return n; })} className="text-slate-500 hover:text-rose-400" aria-label="Remove filter"><Trash2 size={12} /></button>
-              </div>
-              <div className="flex gap-1.5">
-                {['min', 'max'].map((b) => (
-                  <input key={b} type="number" value={filters[f]?.[b] ?? ''} onChange={(e) => setBound(f, b, e.target.value)} placeholder={b}
-                    className="w-full bg-dark-900 border border-slate-700 rounded px-1.5 py-1 text-xs text-slate-200" />
-                ))}
-              </div>
-            </div>
-          ))}
-          <div className="flex gap-1">
-            <select value={addField} onChange={(e) => setAddField(e.target.value)} className="flex-1 bg-dark-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200">
-              {Object.entries(fields).filter(([k]) => !filters[k]).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-            </select>
-            <button onClick={() => setFilters((p) => ({ ...p, [addField]: {} }))} className="px-2 rounded bg-emerald-600/20 text-emerald-300 border border-emerald-500/40" aria-label="Add filter"><Plus size={13} /></button>
-          </div>
-          {Object.keys(filters).length > 0 && <button onClick={() => setFilters({})} className="text-[11px] text-slate-400 hover:text-slate-200">Clear all filters</button>}
-        </div>
-        <p className="text-[10px] leading-relaxed text-slate-500">
-          Nifty 500 universe. {data?.source}. Stocks without a value for a filtered ratio are left out.
-          {data?.refreshing && ` Refreshing ${data.refresh.done}/${data.refresh.total}…`}
-        </p>
-      </aside>
-      <section className="flex-1 min-w-0 flex flex-col min-h-0">
-        <div className="px-3 py-2 text-xs text-slate-400 border-b border-slate-800 flex items-center gap-2">
-          {loading && <Loader2 size={12} className="animate-spin" />}
-          {data && <span><b className="text-slate-200">{data.total}</b> of {data.universe_count} stocks match</span>}
-          {data?.universe_count === 0 && <span className="text-amber-400">Fundamentals are still being downloaded for the first time; try again in a few minutes.</span>}
-          {err && <span className="text-rose-400">{err}</span>}
-        </div>
-        <div className="flex-1 overflow-auto">
-          <table className="w-full text-xs">
-            <thead className="sticky top-0 bg-dark-900 text-slate-400">
-              <tr>
-                <th className="text-left px-3 py-2 font-medium cursor-pointer" onClick={() => toggleSort('name')}>Company</th>
-                {COLUMNS.map((c) => (
-                  <th key={c} onClick={() => toggleSort(c)} className={`text-right px-2 py-2 font-medium cursor-pointer whitespace-nowrap ${sort.by === c ? 'text-emerald-300' : ''}`}>
-                    {fields[c]?.label || c} {sort.by === c && <ArrowUpDown size={10} className="inline" />}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {(data?.results || []).map((r) => (
-                <tr key={r.symbol} onClick={() => onOpen(r.symbol)} className="border-t border-slate-800/70 hover:bg-slate-800/40 cursor-pointer">
-                  <td className="px-3 py-1.5"><div className="text-slate-100 font-medium">{r.symbol}</div><div className="text-[10px] text-slate-500 truncate max-w-[180px]">{r.sector}</div></td>
-                  {COLUMNS.map((c) => <td key={c} className="text-right px-2 py-1.5 tabular-nums text-slate-300">{c === 'market_cap_cr' ? num(r[c], 0) : num(r[c])}</td>)}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
     </div>
   );
 }
