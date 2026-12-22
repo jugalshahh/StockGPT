@@ -48,7 +48,7 @@ jobs:
         run: |
           set -e
           for t in test_market_clock test_strategy_engine test_fno test_broker test_account_flow \
-                   test_alerts test_analytics test_candle_cache test_notifications test_fundamentals; do
+                   test_alerts test_analytics test_candle_cache test_notifications test_fundamentals test_screener_live; do
             echo "::group::$t"
             python -m unittest "$t"
             echo "::endgroup::"
