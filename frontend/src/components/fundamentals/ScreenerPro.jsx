@@ -16,7 +16,8 @@ const LS_SAVED = 'stockgpt:screener:saved';
 const LS_LAST = 'stockgpt:screener:last';
 const NOT_FILTERABLE = new Set(['symbol', 'name', 'next_earnings']);
 
-const EMPTY = { filters: [], sectors: [], industries: [], indices: [], buckets: [], watchlist: false, q: '', sort: 'market_cap_cr', order: 'desc' };
+const TOP_N = 50;                                // quick picks and ready-made screens show only the top 50
+const EMPTY = { filters: [], sectors: [], industries: [], indices: [], buckets: [], watchlist: false, q: '', sort: 'market_cap_cr', order: 'desc', top: 0 };
 
 let seq = 0;
 const fid = () => `f${Date.now().toString(36)}${(seq++).toString(36)}`;
@@ -52,7 +53,7 @@ const QUICK = [
 ];
 
 const PRESETS = [
-  ['All stocks', 'Every NSE stock, biggest first', {}],
+  ['All stocks', 'Every NSE stock, biggest first', { top: 0 }],
   ['Most capitalized', 'Largest companies by market cap', { sort: 'market_cap_cr', order: 'desc' }],
   ['Top gainers today', 'Biggest % rise today', { filters: [flt('chg_pct', 'gt', 0)], sort: 'chg_pct', order: 'desc' }],
   ['Top losers today', 'Biggest % fall today', { filters: [flt('chg_pct', 'lt', 0)], sort: 'chg_pct', order: 'asc' }],
@@ -268,7 +269,7 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
   };
 
   const patch = useCallback((p) => setState((s) => ({ ...s, ...p })), []);
-  const applyScreen = (name, p) => { setScreenName(name); setEditing(null); setState({ ...EMPTY, ...clone(p) }); };
+  const applyScreen = (name, p, top = TOP_N) => { setScreenName(name); setEditing(null); setState({ ...EMPTY, top, ...clone(p) }); };
 
   // ---- watchlist (for "My watchlist only")
   useEffect(() => {
@@ -290,7 +291,12 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
   }, [tabCols, state.filters, state.sort, fields, meta]);
 
   // ---- request
+  const searching = state.q.trim().length > 0;
+  const top = searching ? 0 : (state.top || 0);
   const body = useMemo(() => {
+    if (state.q.trim()) {         // a search looks up the stock across every NSE stock, ignoring the current screen
+      return { filters: [], q: state.q.trim(), sort: state.sort, order: state.order, columns };
+    }
     const complete = state.filters.filter((x) => filterComplete(x, fields)).map(toApiFilter);
     return {
       filters: complete, sectors: state.sectors, industries: state.industries, indices: state.indices, buckets: state.buckets,
@@ -307,7 +313,7 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
       const b = JSON.parse(bodyKey);
       const res = await apiFetch('/api/screener/v2', {
         method: 'POST', auth: false, timeoutMs: 45000,
-        body: { ...b, limit: Math.min(500, count), offset: append ? rowsRef.current.length : 0 },
+        body: { ...b, limit: top ? top : Math.min(500, count), offset: append && !top ? rowsRef.current.length : 0 },
       });
       if (id !== reqId.current) return;
       setData(res);
@@ -319,7 +325,7 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
     } finally {
       if (id === reqId.current) setLoading(false);
     }
-  }, [bodyKey, meta]);
+  }, [bodyKey, meta, top]);
 
   useEffect(() => { const t = setTimeout(() => load(PAGE), 250); return () => clearTimeout(t); }, [load]);
 
@@ -328,10 +334,10 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
   useEffect(() => {
     const live = status?.market_open || !status?.priced;
     const t = setInterval(() => {
-      if (document.visibilityState === 'visible' && live) load(Math.max(PAGE, rowsRef.current.length));
+      if (document.visibilityState === 'visible' && live) load(top || Math.max(PAGE, rowsRef.current.length));
     }, status?.priced ? 30000 : 10000);
     return () => clearInterval(t);
-  }, [status?.market_open, status?.priced, load]);
+  }, [status?.market_open, status?.priced, load, top]);
 
   // ---- actions
   const sortBy = (key) => {
@@ -383,8 +389,9 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
     try {
       const b = JSON.parse(bodyKey);
       const all = [];
-      for (let offset = 0; offset < (data?.total || 0) && offset < 5000; offset += 500) {
-        const res = await apiFetch('/api/screener/v2', { method: 'POST', auth: false, timeoutMs: 60000, body: { ...b, limit: 500, offset } });
+      const cap = top ? Math.min(top, data?.total || 0) : Math.min(data?.total || 0, 5000);
+      for (let offset = 0; offset < cap; offset += 500) {
+        const res = await apiFetch('/api/screener/v2', { method: 'POST', auth: false, timeoutMs: 60000, body: { ...b, limit: Math.min(500, cap - offset), offset } });
         all.push(...res.results);
         if (res.results.length < 500) break;
       }
@@ -416,13 +423,13 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
         <button onClick={saveScreen} title="Save this screen" className="h-7 px-2 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 inline-flex items-center gap-1"><Save size={12} /> Save</button>
         <div className="w-px h-5 bg-slate-800 mx-1" />
         {QUICK.map(([label, p]) => (
-          <button key={label} onClick={() => applyScreen(label, { ...p, buckets: state.buckets, indices: state.indices })}
+          <button key={label} onClick={() => applyScreen(label, { ...p, buckets: state.buckets, indices: state.indices }, TOP_N)}
             className={`h-7 px-2.5 rounded-full border text-[11px] ${screenName === label ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}>{label}</button>
         ))}
         <div className="ml-auto flex items-center gap-1">
           <button onClick={undo} disabled={!past.current.length} title="Undo" className="p-1.5 rounded hover:bg-slate-800 text-slate-400 disabled:opacity-30"><RotateCcw size={13} /></button>
           <button onClick={redo} disabled={!future.current.length} title="Redo" className="p-1.5 rounded hover:bg-slate-800 text-slate-400 disabled:opacity-30"><RotateCcw size={13} className="-scale-x-100" /></button>
-          <button onClick={() => load(Math.max(PAGE, rows.length))} title="Refresh now" className="p-1.5 rounded hover:bg-slate-800 text-slate-400"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} /></button>
+          <button onClick={() => load(top || Math.max(PAGE, rows.length))} title="Refresh now" className="p-1.5 rounded hover:bg-slate-800 text-slate-400"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} /></button>
           <button onClick={exportCsv} disabled={exporting || !data?.total} title="Download as CSV" className="h-7 px-2 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 inline-flex items-center gap-1 disabled:opacity-40">
             {exporting ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />} CSV
           </button>
@@ -447,8 +454,14 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
         <button onClick={() => setAdding(true)} disabled={!meta} className="h-7 px-2.5 rounded-md bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30 inline-flex items-center gap-1 disabled:opacity-40">
           <Plus size={12} /> Add filter
         </button>
+        {top > 0 && (
+          <span className="h-7 pl-2.5 pr-1 rounded-md border border-violet-500/50 bg-violet-500/10 text-violet-200 inline-flex items-center gap-1">
+            Top {top}
+            <button onClick={() => patch({ top: 0 })} title="Show every matching stock" className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400"><X size={11} /></button>
+          </span>
+        )}
         {activeCount > 0 && (
-          <button onClick={() => applyScreen('All stocks', {})} className="h-7 px-2 text-slate-400 hover:text-slate-200 inline-flex items-center gap-1"><X size={12} /> Reset all</button>
+          <button onClick={() => applyScreen('All stocks', {}, 0)} className="h-7 px-2 text-slate-400 hover:text-slate-200 inline-flex items-center gap-1"><X size={12} /> Reset all</button>
         )}
         {wlErr && <span className="text-amber-400">{wlErr}</span>}
       </div>
@@ -465,13 +478,14 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
         <div className="ml-auto flex items-center gap-2 shrink-0 pl-2">
           <div className="relative">
             <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
-            <input value={state.q} onChange={(e) => patch({ q: e.target.value })} placeholder="Symbol or name"
-              className="w-40 bg-dark-950 border border-slate-700 rounded pl-6 pr-2 py-1 text-slate-200 placeholder:text-slate-600" />
+            <input value={state.q} onChange={(e) => patch({ q: e.target.value })} placeholder="Search any NSE stock"
+              className="w-48 bg-dark-950 border border-slate-700 rounded pl-6 pr-6 py-1 text-slate-200 placeholder:text-slate-600" />
+            {searching && <button onClick={() => patch({ q: '' })} title="Clear search" className="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-slate-500 hover:text-slate-200"><X size={11} /></button>}
           </div>
         </div>
       </div>
 
-      <StatusLine status={status} data={data} loading={loading} err={err || metaErr} lastLoaded={lastLoaded} />
+      <StatusLine status={status} data={data} loading={loading} err={err || metaErr} lastLoaded={lastLoaded} top={top} searching={searching} />
 
       {/* table */}
       <div className="flex-1 overflow-auto min-h-0">
@@ -479,7 +493,7 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
           <thead className="sticky top-0 z-10 bg-dark-900 text-slate-400">
             <tr>
               <th onClick={() => sortBy('symbol')} className="sticky left-0 z-20 bg-dark-900 text-left px-3 py-2 font-medium cursor-pointer border-b border-slate-800 whitespace-nowrap">
-                Symbol {data && <span className="text-slate-500 font-normal">{data.total.toLocaleString('en-IN')}</span>}{state.sort === 'symbol' && <SortMark order={state.order} />}
+                Symbol {data && <span className="text-slate-500 font-normal">{top ? `top ${Math.min(top, data.total)}` : data.total.toLocaleString('en-IN')}</span>}{state.sort === 'symbol' && <SortMark order={state.order} />}
               </th>
               {columns.map((c) => (
                 <th key={c} onClick={() => sortBy(c)} title={fields[c]?.label}
@@ -528,10 +542,10 @@ export default function ScreenerPro({ onOpen, onOpenChart }) {
         </table>
         {!loading && data && rows.length === 0 && (
           <div className="p-8 text-center text-slate-500">
-            {status?.priced ? 'No stocks match these filters.' : 'Prices are still loading for the first time — this takes a few minutes after the server starts.'}
+            {status?.priced ? (searching ? `No NSE stock matches “${state.q.trim()}”.` : 'No stocks match these filters.') : 'Prices are still loading for the first time — this takes a few minutes after the server starts.'}
           </div>
         )}
-        {data && rows.length < data.total && (
+        {data && !top && rows.length < data.total && (
           <div className="p-3 text-center">
             <button onClick={() => load(PAGE, true)} disabled={loading} className="px-4 py-1.5 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50">
               {loading ? 'Loading…' : `Load more (${(data.total - rows.length).toLocaleString('en-IN')} left)`}
@@ -553,7 +567,7 @@ function SortMark({ order }) {
   return <span className="ml-0.5 text-emerald-300">{order === 'desc' ? '↓' : '↑'}</span>;
 }
 
-function StatusLine({ status, data, loading, err, lastLoaded }) {
+function StatusLine({ status, data, loading, err, lastLoaded, top, searching }) {
   let text;
   let dot = 'bg-slate-500';
   if (!status) text = 'Connecting to the screener…';
@@ -563,7 +577,9 @@ function StatusLine({ status, data, loading, err, lastLoaded }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-[11px] text-slate-400 border-b border-slate-800 bg-dark-950/40">
       <span className="inline-flex items-center gap-1.5"><span className={`w-1.5 h-1.5 rounded-full ${dot}`} />{text}</span>
-      {data && <span><b className="text-slate-200">{data.total.toLocaleString('en-IN')}</b> of {data.universe_count.toLocaleString('en-IN')} stocks</span>}
+      {data && searching && <span className="text-sky-300">Search across all {data.universe_count.toLocaleString('en-IN')} NSE stocks · {data.total.toLocaleString('en-IN')} found</span>}
+      {data && !searching && top > 0 && <span>Showing the <b className="text-slate-200">top {Math.min(top, data.total)}</b> of {data.total.toLocaleString('en-IN')} matching stocks</span>}
+      {data && !searching && !top && <span><b className="text-slate-200">{data.total.toLocaleString('en-IN')}</b> of {data.universe_count.toLocaleString('en-IN')} stocks</span>}
       {status?.priced > 0 && status.with_fundamentals < status.priced && <span className="text-slate-500">Fundamentals for {status.with_fundamentals.toLocaleString('en-IN')} stocks (more fill in daily)</span>}
       {lastLoaded && <span className="text-slate-500">Updated {lastLoaded.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}
       {loading && <Loader2 size={11} className="animate-spin" />}
