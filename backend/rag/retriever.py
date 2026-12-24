@@ -314,6 +314,23 @@ class LocalRAG:
 
     # ---------------------------------------------------------------- symbols
 
+    _NAME_SUFFIX = re.compile(r"\b(limited|ltd|corporation|corp|company|co|india|industries|inc|plc)\b\.?", re.I)
+
+    def _name_phrases(self) -> Dict[str, str]:
+        """{symbol: 'hdfc bank'} from company names, without legal suffixes; cached per names dict."""
+        names = self._company_names
+        cache = getattr(self, "_phrase_cache", None)
+        if cache and cache[0] is names:
+            return cache[1]
+        out = {}
+        for sym, name in names.items():
+            phrase = re.sub(r"[^a-z0-9&]+", " ", self._NAME_SUFFIX.sub(" ", name or "").lower()).strip()
+            phrase = re.sub(r"\s+", " ", phrase)
+            if len(phrase) >= 5 and (" " in phrase or len(phrase) >= 7) and phrase not in _COMMON_WORDS:
+                out[sym] = phrase
+        self._phrase_cache = (names, out)
+        return out
+
     def detect_symbols(self, query: str, active_symbol: Optional[str], intents: Optional[Set[str]] = None) -> List[str]:
         from indices import resolve_index, INDICES
         found: List[str] = []
@@ -327,6 +344,13 @@ class LocalRAG:
             up = word.upper()
             if up in names and word.lower() not in _COMMON_WORDS and up not in found:
                 found.append(up)
+        # Company names ("HDFC Bank", "Tata Consultancy Services") from the in-memory list, so a question by name
+        # still finds the stock when the database-backed matcher above is empty (fresh or unreachable database)
+        if len(found) < 6 and names:
+            q_norm = " " + re.sub(r"[^a-z0-9&]+", " ", query.lower()) + " "
+            for sym, phrase in self._name_phrases().items():
+                if sym not in found and f" {phrase} " in q_norm:
+                    found.append(sym)
         for alias in re.findall(r"(?i)\b(?:nifty\s*\w*|bank\s*nifty|fin\s*nifty|sensex|bankex|india\s*vix)\b", query):
             idx = resolve_index(alias)
             if idx and idx not in found:

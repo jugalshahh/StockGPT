@@ -314,6 +314,35 @@ def test_field_catalogue_is_consistent():
     assert not math.isnan(sl._clean(1.23456)) and sl._clean(float("nan")) is None
 
 
+def test_nan_reductions_never_warn_and_skip_empty_columns():
+    import warnings
+    a = np.array([[1.0, np.nan, np.nan], [3.0, np.nan, 2.0], [2.0, np.nan, np.nan]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mx, mn, me, sd = si.nanmax0(a), si.nanmin0(a), si.nanmean0(a), si.nanstd0(a)
+    assert mx[0] == 3.0 and np.isnan(mx[1]) and mx[2] == 2.0
+    assert mn[0] == 1.0 and np.isnan(mn[1])
+    assert me[0] == approx(2.0) and np.isnan(me[1]) and me[2] == approx(2.0)
+    assert sd[0] == approx(np.std([1.0, 3.0, 2.0])) and np.isnan(sd[1]) and np.isnan(sd[2])   # < 2 values -> NaN
+
+
+def test_fundamentals_reread_only_after_a_write():
+    import sys
+    import types
+    fake = types.ModuleType("fundamentals")
+    fake.LAST_WRITE = {"ts": 100.0}
+    saved = sys.modules.get("fundamentals")
+    sys.modules["fundamentals"] = fake
+    try:
+        assert sl.fundamentals_changed_since(50.0) is True
+        assert sl.fundamentals_changed_since(150.0) is False
+    finally:
+        if saved is not None:
+            sys.modules["fundamentals"] = saved
+        else:
+            del sys.modules["fundamentals"]
+
+
 class ScreenerLiveTests(unittest.TestCase):
     pass
 

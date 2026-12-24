@@ -11,7 +11,6 @@ stock's first bar. Formulas follow TradingView's Pine built-ins so the screener 
 
 Pure numpy/pandas, no network: unit-tested in test_screener_live.py.
 """
-import warnings
 from typing import Dict, Tuple
 
 import numpy as np
@@ -19,6 +18,38 @@ import pandas as pd
 
 LABELS = ((-1.01, -0.5, "Strong sell"), (-0.5, -0.1, "Sell"), (-0.1, 0.1, "Neutral"), (0.1, 0.5, "Buy"),
           (0.5, 1.01, "Strong buy"))
+
+
+# NaN-aware column reductions that never warn. numpy's nanmax/nanmean emit RuntimeWarnings on all-NaN columns (new
+# listings, suspended stocks), and warnings.catch_warnings() is not thread-safe, so suppressing them from a
+# background thread doesn't work reliably; these return NaN for empty columns instead.
+def nanmax0(a: np.ndarray) -> np.ndarray:
+    ok = ~np.isnan(a)
+    r = np.where(ok, a, -np.inf).max(axis=0)
+    return np.where(ok.any(axis=0), r, np.nan)
+
+
+def nanmin0(a: np.ndarray) -> np.ndarray:
+    ok = ~np.isnan(a)
+    r = np.where(ok, a, np.inf).min(axis=0)
+    return np.where(ok.any(axis=0), r, np.nan)
+
+
+def nanmean0(a: np.ndarray) -> np.ndarray:
+    ok = ~np.isnan(a)
+    n = ok.sum(axis=0)
+    s = np.where(ok, a, 0.0).sum(axis=0)
+    return np.where(n > 0, s / np.maximum(n, 1), np.nan)
+
+
+def nanstd0(a: np.ndarray) -> np.ndarray:
+    """Population standard deviation per column ignoring NaN; NaN when fewer than 2 values."""
+    ok = ~np.isnan(a)
+    n = ok.sum(axis=0)
+    mean = nanmean0(a)
+    dev = np.where(ok, a - mean, 0.0)
+    var = (dev * dev).sum(axis=0) / np.maximum(n, 1)
+    return np.where(n >= 2, np.sqrt(var), np.nan)
 
 
 def seeded_ema(x: np.ndarray, n: int, alpha: float = None) -> np.ndarray:
@@ -309,11 +340,9 @@ def ratings(ind: Dict[str, np.ndarray], prev: Dict[str, np.ndarray], prev2: Dict
             v((price > ema50) & (bbp < 0) & (bbp > bbpp), (price < ema50) & (bbp > 0) & (bbp < bbpp), bbp, bbpp, ema50),
             v(uo > 70, uo < 30, uo),
         ]
-    with np.errstate(all="ignore"), warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RuntimeWarning)
-        ma = np.nanmean(ma_stack, axis=0)
-        os_ = np.nanmean(np.vstack(osc), axis=0)
-        summary = np.nanmean(np.vstack([ma, os_]), axis=0)
+    ma = nanmean0(ma_stack)
+    os_ = nanmean0(np.vstack(osc))
+    summary = nanmean0(np.vstack([ma, os_]))
     return ma, os_, summary
 
 
@@ -390,8 +419,8 @@ def compute_all(o: np.ndarray, h: np.ndarray, l: np.ndarray, c: np.ndarray, vol:
     out["aroon_up"], out["aroon_down"] = aroon_last(h, l, 25)
 
     ret = 100 * _div(c - shift(c), shift(c))
-    out["volatility_1w"] = np.nanstd(ret[-5:], axis=0) if len(ret) >= 6 else np.full(c.shape[1], np.nan)
-    out["volatility_1m"] = np.nanstd(ret[-21:], axis=0) if len(ret) >= 22 else np.full(c.shape[1], np.nan)
+    out["volatility_1w"] = nanstd0(ret[-5:]) if len(ret) >= 6 else np.full(c.shape[1], np.nan)
+    out["volatility_1m"] = nanstd0(ret[-21:]) if len(ret) >= 22 else np.full(c.shape[1], np.nan)
 
     out["golden_cross_days"] = bars_since_cross(sma50, sma200, up=True)
     out["death_cross_days"] = bars_since_cross(sma50, sma200, up=False)

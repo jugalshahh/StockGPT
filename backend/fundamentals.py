@@ -30,6 +30,9 @@ from models import AppSetting, CompanyMetadata, Fundamentals, engine
 logger = logging.getLogger("stockgpt.fundamentals")
 CRORE = 1e7
 STALE_AFTER = timedelta(hours=24)
+# Wall-clock time of the last write to the fundamentals table in this process. The live screener checks it before
+# re-reading the table, so it doesn't query (and wake) the database when nothing changed.
+LAST_WRITE = {"ts": 0.0}
 NIFTY500_URL = "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"
 
 # Numeric fields that the screener can filter and sort on (field -> label, unit)
@@ -353,6 +356,7 @@ def refresh_symbol(symbol: str, in_universe: Optional[bool] = None, sector_hint:
                 row.in_universe = in_universe
             s.add(row)
             s.commit()
+            LAST_WRITE["ts"] = time.time()
             raise FundamentalsError(row.error) from e
         _apply(row, snap, sector_hint)
         if in_universe is not None:
@@ -367,6 +371,7 @@ def refresh_symbol(symbol: str, in_universe: Optional[bool] = None, sector_hint:
                 logger.debug("statements for %s unavailable: %s", sym, e)
         s.add(row)
         s.commit()
+        LAST_WRITE["ts"] = time.time()
         s.refresh(row)
         return row
 
@@ -404,6 +409,7 @@ def get_company(symbol: str, with_detail: bool = True) -> Dict:
                         r.roce = detail["roce"]
                     s.add(r)
                     s.commit()
+                    LAST_WRITE["ts"] = time.time()
                     s.refresh(r)
                     row = r
             except Exception as e:
@@ -526,7 +532,9 @@ class FundamentalsRefresher:
             return
         try:
             import screener_live
-            for _ in range(30):                       # the screener loads NSE's full list shortly after start-up
+            if not getattr(screener_live.live, "_started", False):
+                return                                # screener not running (tests, DISABLE_SCREENER): nothing to extend
+            for _ in range(30):                       # it loads NSE's full list shortly after start-up
                 if screener_live.live.universe:
                     break
                 time.sleep(10)

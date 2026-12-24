@@ -48,8 +48,13 @@ jobs:
         run: |
           set -e
           for t in test_market_clock test_strategy_engine test_fno test_broker test_account_flow \
-                   test_alerts test_analytics test_candle_cache test_notifications test_fundamentals test_screener_live; do
+                   test_alerts test_analytics test_candle_cache test_notifications test_fundamentals test_screener_live \
+                   test_exchange_feed test_news_intel test_copilot_rag test_stock_news_finder test_resilience; do
             echo "::group::$t"
             python -m unittest "$t"
             echo "::endgroup::"
           done
+      - name: Run engine tests (pytest)
+        run: |
+          pip install pytest
+          python -m pytest -q test_layer1.py test_layer2.py

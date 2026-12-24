@@ -26,14 +26,14 @@ _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="broker-quotes")
 
 def _quotes(symbols: List[str]) -> Dict[str, Dict]:
     from market_data import market_data
-    out = {}
-    futs = {s: _POOL.submit(market_data.get_live_quote, s, False) for s in set(symbols)}
-    for s, f in futs.items():
-        try:
-            out[s] = f.result(timeout=10)
-        except Exception:
-            out[s] = {"price_unavailable": True}
-    return out
+    wanted = set(symbols)
+    try:   # one batched Yahoo request for every symbol with an open order (was one request per symbol)
+        fut = _POOL.submit(market_data.get_live_quotes, list(wanted), False)
+        got = fut.result(timeout=20)
+    except Exception as e:
+        logger.warning("Broker quote batch failed: %s", e)
+        got = {}
+    return {s: got.get(market_data._normalize_symbol(s)) or {"price_unavailable": True} for s in wanted}
 
 
 def _done(order) -> None:

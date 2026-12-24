@@ -81,12 +81,26 @@ def is_index(symbol: str) -> bool:
     return resolve_index(symbol) is not None
 
 
+# NSE symbols that changed after corporate actions: old name -> current name. Watchlists, alerts, news tags and
+# built-in lists may still carry the old symbol, so every quote/candle/fundamentals lookup goes through this map.
+# Add an entry whenever NSE renames a scrip (Yahoo drops the old ticker and answers 404).
+SYMBOL_RENAMES: Dict[str, str] = {
+    "TATAMOTORS": "TMPV",   # Tata Motors -> Tata Motors Passenger Vehicles, NSE symbol change effective 24 Oct 2025
+}
+
+
+def current_symbol(symbol: str) -> str:
+    """NSE equity symbol after known renames (indices and unknown symbols pass through unchanged)."""
+    s = (symbol or "").upper().replace(".NS", "").strip()
+    return SYMBOL_RENAMES.get(s, s)
+
+
 def yahoo_ticker(symbol: str) -> str:
     """Yahoo ticker for an index or an NSE equity symbol."""
     idx = resolve_index(symbol)
     if idx:
         return INDICES[idx]["yahoo"]
-    return f"{symbol.upper().replace('.NS', '').strip()}.NS"
+    return f"{current_symbol(symbol)}.NS"
 
 
 def search_indices(query: str) -> List[Dict]:
