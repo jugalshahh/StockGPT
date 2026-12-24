@@ -5,7 +5,8 @@ import csv
 import io
 import json
 import os
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # noqa: F401  (kept for callers that import it from here)
+from news_connectors import get_with_retry, parse_feed_xml
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional
 import logging
@@ -151,9 +152,9 @@ class FinancialNewsService:
 
         for url in rss_urls:
             try:
-                resp = requests.get(url, timeout=4, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+                resp = get_with_retry(requests, url, timeout=8, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
                 if resp.status_code == 200:
-                    root = ET.fromstring(resp.content)
+                    root = parse_feed_xml(resp.content)
                     for item in root.findall(".//item")[:15]:
                         title = self._clean_html(item.findtext("title", ""))
                         link = item.findtext("link", "").strip()
@@ -221,9 +222,9 @@ class FinancialNewsService:
 
         for url in rss_urls:
             try:
-                resp = requests.get(url, timeout=4, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+                resp = get_with_retry(requests, url, timeout=8, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
                 if resp.status_code == 200:
-                    root = ET.fromstring(resp.content)
+                    root = parse_feed_xml(resp.content)
                     for item in root.findall(".//item")[:15]:
                         title = self._clean_html(item.findtext("title", ""))
                         link = item.findtext("link", "").strip()

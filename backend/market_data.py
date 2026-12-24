@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 import yfinance as yf
 
-from indices import INDICES, resolve_index, is_index, yahoo_ticker, search_indices, catalog_item
+from indices import INDICES, resolve_index, is_index, yahoo_ticker, search_indices, catalog_item, current_symbol
 
 # Fallback reference prices for top Indian NSE equities if network is constrained
 NSE_DEFAULT_BASE_PRICES = {
@@ -23,7 +23,7 @@ NSE_DEFAULT_BASE_PRICES = {
     "HDFCBANK": 1680.0,
     "INFY": 1820.0,
     "ICICIBANK": 1260.0,
-    "TATAMOTORS": 940.0,
+    "TMPV": 400.0,
     "SBIN": 790.0,
     "BHARTIARTL": 1650.0,
     "ITC": 490.0,
@@ -206,7 +206,7 @@ class MarketDataProvider:
         idx = resolve_index(symbol)
         if idx:
             return idx
-        return symbol.upper().replace(".NS", "").strip()
+        return current_symbol(symbol)
 
     def is_valid_nse_symbol(self, symbol: str) -> bool:
         """
@@ -232,6 +232,74 @@ class MarketDataProvider:
         import market_clock
         return market_clock.is_market_open()
 
+    def _fetch_quote_fields(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+        """{symbol: {ltp, prev_close, open, high, low, volume}} for many symbols in one Yahoo request."""
+        import yahoo_quotes
+        t2s = {yahoo_ticker(s): s for s in symbols}
+        out: Dict[str, Dict[str, Any]] = {}
+        for q in yahoo_quotes.fetch(list(t2s)):
+            sym = t2s.get(q.get("symbol"))
+            f = yahoo_quotes.price_fields(q)
+            if sym and f["ltp"]:
+                out[sym] = f
+        return out
+
+    def _history_quote_fields(self, symbol: str) -> Dict[str, Any]:
+        """Fallback from daily bars. 5 days so the previous close is a real previous session even after a weekend
+        or holiday (with 2 days a single returned bar used to make 'previous close' equal today's open)."""
+        hist = yf.Ticker(yahoo_ticker(symbol)).history(period="5d", timeout=4)
+        if hist is None or hist.empty:
+            return {}
+        hist = hist.dropna(subset=["Close"])
+        if hist.empty:
+            return {}
+        last = hist.iloc[-1]
+        prev = float(hist.iloc[-2]["Close"]) if len(hist) > 1 else None
+        return {"ltp": float(last["Close"]), "prev_close": prev, "open": float(last["Open"]), "high": float(last["High"]),
+                "low": float(last["Low"]), "volume": int(last["Volume"] or 0)}
+
+    def _store_quote(self, clean_sym: str, f: Dict[str, Any], now: float) -> Dict[str, Any]:
+        ltp = round(float(f["ltp"]), 2)
+        prev_close = round(float(f["prev_close"]), 2) if f.get("prev_close") else ltp
+        open_price = round(float(f["open"]), 2) if f.get("open") else ltp
+        day_high = round(float(f["high"]), 2) if f.get("high") else max(ltp, open_price)
+        day_low = round(float(f["low"]), 2) if f.get("low") else min(ltp, open_price)
+        change = round(ltp - prev_close, 2)
+        change_pct = round((change / prev_close) * 100, 2) if prev_close > 0 else 0.0
+        quote = {
+            "symbol": clean_sym,
+            "ltp": ltp,
+            "prev_close": prev_close,
+            "open": open_price,
+            "high": day_high,
+            "low": day_low,
+            "change": change,
+            "change_percent": change_pct,
+            "volume": int(f.get("volume") or 0),
+            "timestamp": int(now),
+            "is_simulated": False,
+            "is_index": clean_sym in INDICES,
+            "tradable": clean_sym not in INDICES,
+        }
+        self._cache[clean_sym] = quote
+        self._last_fetch_time[clean_sym] = now
+        self._simulated_ticks[clean_sym] = ltp
+        return quote
+
+    def get_live_quotes(self, symbols, allow_simulation: bool = False) -> Dict[str, Dict[str, Any]]:
+        """Quotes for many symbols with ONE Yahoo request (per ~150) instead of one per symbol. Fresh cached quotes
+        are reused; anything the batch misses goes through get_live_quote's per-symbol fallbacks."""
+        now = time.time()
+        clean = list(dict.fromkeys(self._normalize_symbol(str(s)) for s in symbols if s))
+        stale = [s for s in clean if not (s in self._cache and now - self._last_fetch_time.get(s, 0) < self._cache_ttl)]
+        if stale:
+            try:
+                for sym, f in self._fetch_quote_fields(stale).items():
+                    self._store_quote(sym, f, now)
+            except Exception as e:
+                logger.info("Batched quotes failed (%s); using per-symbol fallback", str(e)[:120])
+        return {s: self.get_live_quote(s, allow_simulation) for s in clean}
+
     def get_live_quote(self, symbol: str, allow_simulation: bool = False) -> Dict[str, Any]:
         """
         Fetches live quote for an NSE stock.
@@ -248,71 +316,19 @@ class MarketDataProvider:
                 return self._apply_micro_tick(clean_sym, cached)
             return cached
 
-        # Fetch from Yahoo Finance
+        # Fetch from Yahoo Finance: the batched quote endpoint first (yahoo_quotes.py), the chart endpoint as the
+        # fallback. (Ticker.fast_info is deprecated in yfinance 1.x: one request and one warning per call.)
         try:
-            ticker = yf.Ticker(yahoo_ticker(clean_sym))
-            fast_info = getattr(ticker, "fast_info", None)
-            
-            ltp = None
-            prev_close = None
-            open_price = None
-            day_high = None
-            day_low = None
-            volume = 0
-
-            if fast_info:
-                ltp = getattr(fast_info, "last_price", None)
-                prev_close = getattr(fast_info, "previous_close", None)
-                open_price = getattr(fast_info, "open", None)
-                day_high = getattr(fast_info, "day_high", None)
-                day_low = getattr(fast_info, "day_low", None)
-                volume = getattr(fast_info, "last_volume", 0)
-
-            # Fallback to history if fast_info incomplete
-            if ltp is None or prev_close is None:
-                hist = ticker.history(period="2d", timeout=2)
-                if not hist.empty:
-                    last_row = hist.iloc[-1]
-                    ltp = float(last_row["Close"])
-                    open_price = float(last_row["Open"])
-                    day_high = float(last_row["High"])
-                    day_low = float(last_row["Low"])
-                    volume = int(last_row["Volume"])
-                    if len(hist) > 1:
-                        prev_close = float(hist.iloc[-2]["Close"])
-                    else:
-                        prev_close = open_price
-
-            if ltp is None:
+            fields = {}
+            try:
+                fields = self._fetch_quote_fields([clean_sym]).get(clean_sym) or {}
+            except Exception as e:
+                logger.debug("Batched quote for %s failed: %s", clean_sym, e)
+            if not fields.get("ltp"):
+                fields = self._history_quote_fields(clean_sym)
+            if not fields.get("ltp"):
                 raise ValueError("No price data returned from ticker")
-
-            ltp = round(float(ltp), 2)
-            prev_close = round(float(prev_close), 2) if prev_close else ltp
-            open_price = round(float(open_price), 2) if open_price else ltp
-            day_high = round(float(day_high), 2) if day_high else ltp
-            day_low = round(float(day_low), 2) if day_low else ltp
-            change = round(ltp - prev_close, 2)
-            change_pct = round((change / prev_close) * 100, 2) if prev_close > 0 else 0.0
-
-            quote = {
-                "symbol": clean_sym,
-                "ltp": ltp,
-                "prev_close": prev_close,
-                "open": open_price,
-                "high": day_high,
-                "low": day_low,
-                "change": change,
-                "change_percent": change_pct,
-                "volume": int(volume) if volume else 0,
-                "timestamp": int(now),
-                "is_simulated": False,
-                "is_index": clean_sym in INDICES,
-                "tradable": clean_sym not in INDICES,
-            }
-            self._cache[clean_sym] = quote
-            self._last_fetch_time[clean_sym] = now
-            self._simulated_ticks[clean_sym] = ltp
-
+            quote = self._store_quote(clean_sym, fields, now)
             if allow_simulation and self.is_market_open():
                 return self._apply_micro_tick(clean_sym, quote)
             return quote

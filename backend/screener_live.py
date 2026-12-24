@@ -446,10 +446,10 @@ def compute_table(frames: Dict[str, pd.DataFrame]) -> Dict[str, Dict[str, Any]]:
         win52 = dates > year_ago
         H52 = np.where(win52[:, None], H, np.nan)
         L52 = np.where(win52[:, None], L, np.nan)
-        high52 = np.nanmax(H52, axis=0)
-        low52 = np.nanmin(L52, axis=0)
-        prior52_h = np.nanmax(np.where((win52 & (np.arange(T) < T - 1))[:, None], H, np.nan), axis=0)
-        prior52_l = np.nanmin(np.where((win52 & (np.arange(T) < T - 1))[:, None], L, np.nan), axis=0)
+        high52 = si.nanmax0(H52)
+        low52 = si.nanmin0(L52)
+        prior52_h = si.nanmax0(np.where((win52 & (np.arange(T) < T - 1))[:, None], H, np.nan))
+        prior52_l = si.nanmin0(np.where((win52 & (np.arange(T) < T - 1))[:, None], L, np.nan))
         today_row = last_i == T - 1
 
         perf_ref = {
@@ -511,22 +511,38 @@ def compute_table(frames: Dict[str, pd.DataFrame]) -> Dict[str, Dict[str, Any]]:
     return table
 
 
+_SKIP_COLUMNS = {"detail_json", "summary"}       # large text the screener never shows (statements, profile)
+
+
 def fundamentals_rows() -> Dict[str, Dict[str, Any]]:
-    """Latest fundamentals snapshot per symbol (all rows, not only the Nifty 500), with the extra Yahoo fields."""
+    """Latest fundamentals snapshot per symbol (all rows, not only the Nifty 500), with the extra Yahoo fields.
+    Selects only the columns the screener uses: the statements JSON is most of the table's size, and reading it
+    every time was most of the database traffic."""
     from sqlmodel import Session, select
     from models import Fundamentals, engine
+    cols = [c for c in Fundamentals.__table__.columns if c.name not in _SKIP_COLUMNS]
     out = {}
     with Session(engine) as s:
-        for r in s.exec(select(Fundamentals)).all():
-            d = r.model_dump(exclude={"detail_json", "summary"})
+        for row in s.exec(select(*cols)).all():
+            d = dict(zip([c.name for c in cols], row))
             extra = {}
             try:
-                extra = json.loads(getattr(r, "extra_json", "") or "{}")
+                extra = json.loads(d.pop("extra_json", "") or "{}")
             except Exception:
                 pass
             d["_extra"] = extra
-            out[r.symbol] = d
+            out[d["symbol"]] = d
     return out
+
+
+def fundamentals_changed_since(ts: float) -> bool:
+    """True when the fundamentals refresher (same process) wrote anything after `ts`. No database query, so the
+    screener doesn't keep a serverless Postgres awake re-reading an unchanged table."""
+    try:
+        import fundamentals
+        return getattr(fundamentals, "LAST_WRITE", {}).get("ts", time.time()) > ts
+    except Exception:
+        return True
 
 
 def merge_fundamentals(row: Dict[str, Any], f: Optional[Dict[str, Any]], q: Optional[Dict[str, Any]] = None) -> None:
@@ -1069,8 +1085,9 @@ class LiveScreener:
         self.recompute()
 
     def _fundamentals(self) -> Dict[str, Dict[str, Any]]:
+        """Re-read the table only when the refresher changed it (and at most every 5 minutes)."""
         at, cached = self._fund_cache
-        if time.time() - at > 300 or not cached:
+        if not cached or (time.time() - at > 300 and fundamentals_changed_since(at)):
             try:
                 cached = fundamentals_rows()
                 self._fund_cache = (time.time(), cached)
@@ -1079,7 +1096,7 @@ class LiveScreener:
         return cached
 
     def recompute(self, fund_only: bool = False):
-        if fund_only and time.time() - self._fund_cache[0] < 300:
+        if fund_only and (time.time() - self._fund_cache[0] < 300 or not fundamentals_changed_since(self._fund_cache[0])):
             return
         t0 = time.time()
         if not fund_only or not self._table:

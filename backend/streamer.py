@@ -9,6 +9,16 @@ from engine import PaperTradingEngine
 logger = logging.getLogger("market_streamer")
 MAX_SUBSCRIPTIONS = 200   # per connection: a watchlist, open positions and the chart fit easily
 
+async def _batch_quotes(symbols) -> Dict[str, Dict[str, Any]]:
+    """All quotes in one batched Yahoo request, off the event loop. Never raises: a failure means no ticks this round."""
+    try:
+        quotes = await asyncio.to_thread(market_data.get_live_quotes, list(symbols), False)
+    except Exception as e:
+        logger.warning(f"Quote batch failed: {e}")
+        return {}
+    return {s: q for s, q in quotes.items() if isinstance(q, dict)}
+
+
 class MarketStreamManager:
     def __init__(self):
         # Maps active WebSocket connection to its subscribed set of symbols
@@ -25,9 +35,8 @@ class MarketStreamManager:
         
         # Initial snapshot quotes, fetched in worker threads: a blocking Yahoo call here would freeze the whole
         # event loop (every other request and live feed) while this client connects
-        quotes = await asyncio.gather(*[asyncio.to_thread(market_data.get_live_quote, sym, False) for sym in default_syms],
-                                      return_exceptions=True)
-        for quote in quotes:
+        quotes = await _batch_quotes(default_syms)
+        for quote in quotes.values():
             if isinstance(quote, dict):
                 await websocket.send_json({"type": "TICK", "data": quote})
 
@@ -75,9 +84,8 @@ class MarketStreamManager:
                 new_syms.append(clean)
         if not new_syms:
             return
-        quotes = await asyncio.gather(*[asyncio.to_thread(market_data.get_live_quote, sym, False) for sym in new_syms],
-                                      return_exceptions=True)
-        for q in quotes:
+        quotes = await _batch_quotes(new_syms)
+        for q in quotes.values():
             if isinstance(q, dict):
                 try:
                     await websocket.send_json({"type": "TICK", "data": q})
@@ -129,14 +137,8 @@ class MarketStreamManager:
 
                 active_syms = list(self.get_all_active_symbols())
                 if active_syms:
-                    # Non-blocking parallel fetch of latest quotes using thread pool (no simulation drift)
-                    fetch_tasks = [asyncio.to_thread(market_data.get_live_quote, sym, False) for sym in active_syms]
-                    quotes_list = await asyncio.gather(*fetch_tasks, return_exceptions=True)
-
-                    latest_quotes = {}
-                    for sym, res in zip(active_syms, quotes_list):
-                        if isinstance(res, dict):
-                            latest_quotes[sym] = res
+                    # One batched Yahoo request for every subscribed symbol, in a worker thread (no simulation drift)
+                    latest_quotes = await _batch_quotes(active_syms)
 
                     # Order matching now lives in broker.py (runs even with no browser open);
                     # here we only forward the ids it filled so open pages refresh their portfolio.

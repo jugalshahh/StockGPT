@@ -16,6 +16,44 @@ logger.setLevel(logging.INFO)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
+# ------------------------------------------------------------------ resilient fetching
+# The server's network sometimes can't reach every news site for a minute or two at once. Each source retries once
+# after a short pause, and a source that keeps failing is logged once an hour (not every 10 minutes per source).
+RETRY_PAUSE = 3.0
+_last_warned: Dict[str, float] = {}
+
+
+def warn_throttled(key: str, message: str, every: float = 3600.0) -> None:
+    now = time.time()
+    if now - _last_warned.get(key, 0.0) >= every:
+        _last_warned[key] = now
+        logger.warning(message)
+
+
+def get_with_retry(session, url: str, **kwargs):
+    """session.get with one retry on timeouts / dropped connections (not on HTTP errors, which are answers)."""
+    try:
+        return session.get(url, **kwargs)
+    except (requests.Timeout, requests.ConnectionError):
+        time.sleep(RETRY_PAUSE)
+        return session.get(url, **kwargs)
+
+
+_BAD_XML_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_BARE_AMP = re.compile(rb"&(?!(?:[a-zA-Z][a-zA-Z0-9]{0,31}|#[0-9]{1,7}|#x[0-9a-fA-F]{1,6});)")
+
+
+def parse_feed_xml(content: bytes):
+    """ElementTree root of an RSS/Atom feed. Publishers sometimes ship invalid XML (a bare '&' in a headline, control
+    characters); the strict parse failing used to drop the whole feed, so repair those and parse again."""
+    try:
+        return ET.fromstring(content)
+    except ET.ParseError:
+        fixed = _BARE_AMP.sub(b"&amp;", content)
+        text = fixed.decode("utf-8", errors="replace")
+        text = _BAD_XML_CHARS.sub("", text)
+        return ET.fromstring(text.encode("utf-8"))
+
 def normalize_url(url: str) -> str:
     """Strips tracking UTM query parameters and normalizes URLs."""
     if not url:
@@ -124,7 +162,7 @@ class NSEAnnouncementConnector(BaseConnector):
     def fetch_articles(self) -> List[Dict[str, Any]]:
         articles = []
         try:
-            resp = self.session.get(self.url, headers={"Referer": "https://www.nseindia.com/"}, timeout=12)
+            resp = get_with_retry(self.session, self.url, headers={"Referer": "https://www.nseindia.com/"}, timeout=12)
             self.last_status_code = resp.status_code
             if resp.status_code == 200:
                 data = resp.json()
@@ -156,7 +194,7 @@ class NSEAnnouncementConnector(BaseConnector):
                     })
         except Exception as e:
             self.last_error = str(e)
-            logger.warning(f"NSE announcement fetch error: {e}")
+            warn_throttled(self.source_id, f"NSE announcement fetch error: {e}")
         return articles
 
 
@@ -183,12 +221,12 @@ class RSSConnector(BaseConnector):
         articles: List[Dict[str, Any]] = []
         self.last_error = None
         try:
-            resp = self.session.get(self.url, timeout=self.timeout)
+            resp = get_with_retry(self.session, self.url, timeout=self.timeout)
             self.last_status_code = resp.status_code
             if resp.status_code != 200:
                 self.last_error = f"HTTP {resp.status_code}"
                 return articles
-            root = ET.fromstring(resp.content)
+            root = parse_feed_xml(resp.content)
             items = root.findall(".//item")
             atom = False
             if not items:  # Atom feeds
@@ -240,7 +278,7 @@ class RSSConnector(BaseConnector):
                 })
         except Exception as e:
             self.last_error = str(e)[:300]
-            logger.warning(f"{self.name} fetch error: {e}")
+            warn_throttled(self.source_id, f"{self.name} fetch error: {e}")
         return articles
 
 

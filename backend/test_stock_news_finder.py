@@ -1,15 +1,56 @@
+"""Stock news finder (offline, self-contained). Run in its OWN process: python -m unittest test_stock_news_finder
+
+It used to read whatever was in the developer's local database, so it failed on a clean checkout (and in CI) with
+'no such table'. It now builds a throwaway SQLite database and seeds the articles each case relies on."""
+import os
+import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone, timedelta
-from sqlmodel import Session, select
-from models import engine, NewsArticle, NewsArticleEntity, CompanyMetadata, NewsSection, NewsPriority, NewsSentiment, VerificationStatus
-from stock_news_finder import stock_news_finder
-from stock_master_service import stock_master_service
+
+if "models" in sys.modules:
+    raise unittest.SkipTest("Run test_stock_news_finder in a separate process")
+
+_TMP = tempfile.mkdtemp()
+os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(_TMP, 'news.db')}".replace("\\", "/")
+os.environ["DISABLE_NEWS_REFRESH"] = os.environ["DISABLE_ALERTS"] = os.environ["DISABLE_BROKER"] = "1"
+os.environ["DISABLE_FUNDAMENTALS"] = "1"
+os.environ.pop("USE_TEMP_DB", None)
+
+from sqlmodel import Session, select  # noqa: E402
+from models import (engine, create_db_and_tables, NewsArticle, NewsArticleEntity, CompanyMetadata,  # noqa: E402
+                    NewsSection, NewsPriority)
+from stock_news_finder import stock_news_finder  # noqa: E402
+from stock_master_service import stock_master_service  # noqa: E402
+
+
+def _seed_articles():
+    now = datetime.now(timezone.utc)
+    rows = [
+        ("test_esds_1", "https://test.com/esds-order", "ESDS Software wins Rs 200 crore sovereign cloud order",
+         "ESDS Software Solution said it won a large government cloud contract.", "Information Technology"),
+        ("test_it_sector_1", "https://test.com/it-sector", "IT services stocks rally as US deal pipeline improves",
+         "Information technology companies gained on hopes of stronger demand from US clients.", "Information Technology"),
+        ("test_cs_sector_1", "https://test.com/consumer", "Quick-commerce demand lifts consumer services stocks",
+         "Consumer services firms rose as festive demand stayed strong.", "Consumer Services"),
+    ]
+    with Session(engine) as s:
+        for aid, url, head, summ, sector in rows:
+            if s.exec(select(NewsArticle).where(NewsArticle.article_id == aid)).first():
+                continue
+            s.add(NewsArticle(article_id=aid, canonical_url=url, headline=head, summary=summ, source_name="Test Wire",
+                              source_id="test_src", published_at=now - timedelta(hours=3),
+                              section=NewsSection.MARKET_INTELLIGENCE, sector=sector, priority=NewsPriority.P1))
+        s.commit()
+
 
 class TestStockNewsFinderHierarchy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        create_db_and_tables()
         # Sync curated master metadata
         stock_master_service.sync_curated_master()
+        _seed_articles()
         stock_news_finder.sync_all_database_entities()
 
     def test_case_1_exact_stock_news_exists(self):

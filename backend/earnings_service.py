@@ -507,7 +507,7 @@ class EarningsDataPipeline:
 
             # If benchmark bluechips are not in the near-term board meeting list,
             # query their verified data so user always has benchmark visibility
-            benchmarks = ["TCS", "INFY", "RELIANCE", "HDFCBANK", "ICICIBANK", "TATAMOTORS", "BHARTIARTL"]
+            benchmarks = ["TCS", "INFY", "RELIANCE", "HDFCBANK", "ICICIBANK", "TMPV", "BHARTIARTL"]
             for sym in benchmarks:
                 if sym not in seen_symbols and len(calendar_results) < limit:
                     fi = self.get_financial_intelligence(sym)
