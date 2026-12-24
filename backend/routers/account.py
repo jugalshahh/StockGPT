@@ -26,6 +26,17 @@ from models import (
 
 logger = logging.getLogger("stockgpt.account")
 router = APIRouter()
+
+
+def _quotes_for(symbols) -> Dict[str, Dict]:
+    """Quotes for many symbols in one batched Yahoo request, keyed by the symbol as given. Never raises."""
+    if not symbols:
+        return {}
+    try:
+        got = market_data.get_live_quotes(symbols)
+    except Exception:
+        return {}
+    return {s: got.get(market_data._normalize_symbol(s)) or {} for s in symbols}
 trading_engine = PaperTradingEngine()
 
 DEFAULT_WATCHLIST = [
@@ -347,9 +358,10 @@ def get_portfolio(user: User = Depends(get_current_user), session: Session = Dep
     positions = session.exec(select(Position).where(Position.user_id == user.id, Position.quantity > 0)).all()
     live_prices: Dict[str, float] = {}
     prev_closes: Dict[str, float] = {}
+    quotes = _quotes_for([p.symbol for p in positions])
     for pos in positions:
         try:
-            q = market_data.get_live_quote(pos.symbol)
+            q = quotes.get(pos.symbol) or {"price_unavailable": True}
             if not q.get("price_unavailable"):
                 live_prices[pos.symbol] = q["ltp"]
                 if q.get("prev_close"):
@@ -578,9 +590,10 @@ def _compute_leaderboard(session: Session) -> List[Dict]:
         symbols.update(p.symbol for p in pos)
         rows.append({"user": u, "trades": n})
     prices = {}
+    quotes = _quotes_for(list(symbols))
     for sym in symbols:
         try:
-            q = market_data.get_live_quote(sym)
+            q = quotes.get(sym) or {"price_unavailable": True}
             if not q.get("price_unavailable"):
                 prices[sym] = q["ltp"]
         except Exception:
@@ -768,11 +781,9 @@ def journal_stats(user: User = Depends(get_current_user), session: Session = Dep
 def get_watchlist(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
     items = session.exec(select(WatchlistItem).where(WatchlistItem.user_id == user.id)).all()
     enriched = []
+    quotes = _quotes_for([it.symbol for it in items])
     for it in items:
-        try:
-            quote = market_data.get_live_quote(it.symbol)
-        except Exception:
-            quote = {}
+        quote = quotes.get(it.symbol) or {}
         enriched.append({
             "id": it.id, "symbol": it.symbol, "name": it.name or it.symbol, "exchange": it.exchange,
             "ltp": quote.get("ltp"), "change": quote.get("change"), "change_percent": quote.get("change_percent"),
