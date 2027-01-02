@@ -18,6 +18,7 @@ import math
 import os
 import threading
 import time
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
@@ -476,12 +477,17 @@ class FundamentalsRefresher:
 
     def _loop(self):
         time.sleep(20)                                # let startup seeding go first
+        last_run = 0.0
         while True:
-            try:
-                self.refresh_universe()
-            except Exception as e:
-                logger.error("Fundamentals refresh failed: %s", e)
-            time.sleep(6 * 3600)
+            # Snapshots go stale after a day, so one pass a day is enough; checking more often only woke the
+            # database to find nothing to do
+            if time.time() - last_run >= 20 * 3600:
+                try:
+                    self.refresh_universe()
+                    last_run = time.time()
+                except Exception as e:
+                    logger.error("Fundamentals refresh failed: %s", e)
+            time.sleep(3600)
 
     def refresh_universe(self, workers: int = 4) -> Dict:
         with self._lock:
@@ -492,13 +498,22 @@ class FundamentalsRefresher:
             universe = nifty500_symbols()
             syms = {u["symbol"] for u in universe}
             with Session(engine, expire_on_commit=False) as s:
-                rows = {r.symbol: r for r in s.exec(select(Fundamentals)).all()}
+                # Only the columns needed to decide what's stale (the statements JSON is most of the table; reading
+                # all of it used to move megabytes per pass)
+                rows = {r.symbol: SimpleNamespace(symbol=r.symbol, in_universe=r.in_universe, updated_at=r.updated_at,
+                                                  detail_updated_at=r.detail_updated_at)
+                        for r in s.exec(select(Fundamentals.symbol, Fundamentals.in_universe, Fundamentals.updated_at,
+                                               Fundamentals.detail_updated_at)).all()}
                 sectors = _sector_map(s)
-                for sym, r in rows.items():          # keep the in_universe flag in step with the index
-                    if r.in_universe != (sym in syms):
-                        r.in_universe = sym in syms
-                        s.add(r)
-                s.commit()
+                changed = [sym for sym, r in rows.items() if r.in_universe != (sym in syms)]
+                for sym in changed:                  # keep the in_universe flag in step with the index
+                    full = s.exec(select(Fundamentals).where(Fundamentals.symbol == sym)).first()
+                    if full is not None:
+                        full.in_universe = sym in syms
+                        s.add(full)
+                        rows[sym].in_universe = sym in syms
+                if changed:
+                    s.commit()
             todo = [sym for sym in syms if _is_stale(rows.get(sym)) or not rows[sym].detail_updated_at]
             self.progress = {"done": 0, "total": len(todo), "failed": 0,
                              "started_at": _utcnow().isoformat(), "finished_at": None}

@@ -343,6 +343,35 @@ def test_fundamentals_reread_only_after_a_write():
             del sys.modules["fundamentals"]
 
 
+def test_history_download_stops_when_yahoo_throttles():
+    """A throttled history download must stop (so live quotes keep working) instead of hammering Yahoo."""
+    import sys
+    import types
+    calls = []
+
+    def fake_download(tickers, **kw):
+        calls.append(len(tickers))
+        return pd.DataFrame()                   # throttled: every ticker comes back empty
+
+    saved = sys.modules.get("yfinance")
+    sys.modules["yfinance"] = types.SimpleNamespace(download=fake_download)
+    sl.LAST_THROTTLE["at"] = 0.0
+    try:
+        syms = [f"S{i}" for i in range(50)]
+        assert sl.download(syms, period="5d", batch=10, pause=0, stop_on_throttle=True) == {}
+        assert calls == [10]                    # stopped after the first empty batch
+        assert sl.yahoo_busy()
+        calls.clear()
+        sl.download(syms, period="5d", batch=10, pause=0)
+        assert calls == [10] * 5                # without the flag it still goes through every batch
+    finally:
+        sl.LAST_THROTTLE["at"] = 0.0
+        if saved is not None:
+            sys.modules["yfinance"] = saved
+        else:
+            del sys.modules["yfinance"]
+
+
 class ScreenerLiveTests(unittest.TestCase):
     pass
 

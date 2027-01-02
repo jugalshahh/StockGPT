@@ -188,16 +188,41 @@ def get_session():
         yield session
 
 
-def get_current_user(
-    authorization: Optional[str] = Header(default=None),
-    session: Session = Depends(get_session),
-) -> User:
+def _token_payload(authorization: Optional[str]) -> dict:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Please log in to continue.")
     payload = decode_token(authorization.split(" ", 1)[1].strip())
     if not payload:
         raise HTTPException(status_code=401, detail="Your session has expired. Please log in again.")
+    return payload
+
+
+def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+    session: Session = Depends(get_session),
+) -> User:
+    payload = _token_payload(authorization)
     user = session.get(User, int(payload["uid"]))
     if not user or (user.token_version or 0) != int(payload.get("tv", 0)):
         raise HTTPException(status_code=401, detail="Your session is no longer valid. Please log in again.")
     return user
+
+
+def get_current_user_id(authorization: Optional[str] = Header(default=None)) -> int:
+    """Same check as get_current_user, for endpoints the browser polls (notifications, alerts): the account's
+    token version is answered from memory until the users table changes, so a tab left open doesn't keep the
+    database awake. Logging out everywhere / changing the password bumps token_version, which is a write, so it
+    takes effect on the very next request."""
+    import db_activity
+    payload = _token_payload(authorization)
+    uid = int(payload["uid"])
+
+    def load():
+        with Session(engine) as s:
+            u = s.get(User, uid)
+            return None if u is None else int(u.token_version or 0)
+
+    current = db_activity.cached(("user_token_version", uid), [User], load)
+    if current is None or current != int(payload.get("tv", 0)):
+        raise HTTPException(status_code=401, detail="Your session is no longer valid. Please log in again.")
+    return uid

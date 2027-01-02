@@ -752,6 +752,11 @@ else:
         max_overflow=5,
     )
 
+# Every query counts as database activity and every committed write invalidates cached reads of that table
+# (db_activity.py): polled endpoints are served from memory so a serverless Postgres can sleep between changes.
+import db_activity  # noqa: E402
+db_activity.install(engine)
+
 def describe_database() -> str:
     if IS_SQLITE:
         return "sqlite (ephemeral on Render - set DATABASE_URL for persistence)"

@@ -289,6 +289,8 @@ class AlertRunner:
             now = time.time()
             if not _in_alert_window(now):
                 continue
+            if not _any_active_alert():               # from memory until strategy_alert is written
+                continue
             try:
                 with Session(engine) as s:
                     alerts = s.exec(select(StrategyAlert).where(StrategyAlert.active == True)).all()  # noqa: E712
@@ -306,6 +308,16 @@ class AlertRunner:
                 self.last_cycle = datetime.now(IST).strftime("%H:%M:%S")
             except Exception as e:
                 logger.error("alert loop failed: %s", e)
+
+
+def _any_active_alert() -> bool:
+    import db_activity
+    from models import StrategyAlert, engine
+
+    def load():
+        with Session(engine) as s:
+            return s.exec(select(StrategyAlert.id).where(StrategyAlert.active == True).limit(1)).first() is not None  # noqa: E712
+    return db_activity.cached(("any_active_strategy_alert",), [StrategyAlert], load)
 
 
 alert_runner = AlertRunner()

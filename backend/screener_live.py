@@ -318,12 +318,31 @@ def _normalise_frame(df: pd.DataFrame, ticker_to_sym: Dict[str, str]) -> Dict[st
     return out
 
 
+# When Yahoo last throttled a history download. Yahoo rate-limits per IP across all its endpoints, so a big history
+# download that keeps going while throttled also starves the live quotes (watchlist prices showed N/A for a while
+# after restarts): history downloads stop at the first sign of throttling and retry later with a growing wait.
+LAST_THROTTLE = {"at": 0.0}
+
+
+def yahoo_busy(within: float = 600.0) -> bool:
+    """True while Yahoo is (or recently was) throttling us: live quotes backing off, or a history batch came back empty."""
+    try:
+        import yahoo_quotes
+        if time.time() < yahoo_quotes._state.get("backoff_until", 0.0):
+            return True
+    except Exception:
+        pass
+    return time.time() - LAST_THROTTLE["at"] < within
+
+
 def download(symbols: List[str], start: Optional[date] = None, period: Optional[str] = None, batch: int = 0,
-             threads: int = 8, pause: float = 0.5) -> Dict[str, pd.DataFrame]:
-    """Batched daily candles for many symbols. Failed tickers simply come back empty (NaN)."""
+             threads: int = 8, pause: float = 0.5, stop_on_throttle: bool = False) -> Dict[str, pd.DataFrame]:
+    """Batched daily candles for many symbols. Failed tickers simply come back empty (NaN). With stop_on_throttle
+    the download ends early (keeping what arrived) once a whole batch comes back empty or Yahoo says "too many"."""
     import yfinance as yf
     batch = batch or BATCH
     frames: Dict[str, List[pd.DataFrame]] = {k: [] for k in ("open", "high", "low", "close", "volume")}
+    stopped = False
     for i in range(0, len(symbols), batch):
         chunk = symbols[i:i + batch]
         t2s = {_yahoo(s): s for s in chunk}
@@ -341,12 +360,25 @@ def download(symbols: List[str], start: Optional[date] = None, period: Optional[
                 part = _normalise_frame(df, t2s)
                 for k, v in part.items():
                     frames[k].append(v)
+                c = part.get("close")
+                if len(chunk) >= 10 and (c is None or c.empty or int((c.notna().sum() > 0).sum()) == 0):
+                    LAST_THROTTLE["at"] = time.time()      # a whole batch came back empty: Yahoo is throttling
+                    stopped = stop_on_throttle
                 break
             except Exception as e:
                 msg = str(e)
-                wait = 30 if "Rate" in type(e).__name__ or "Too Many" in msg else 3
+                throttled = "Rate" in type(e).__name__ or "Too Many" in msg or "429" in msg
+                if throttled:
+                    LAST_THROTTLE["at"] = time.time()
+                    if stop_on_throttle:
+                        stopped = True
+                        break
+                wait = 30 if throttled else 3
                 logger.warning("Yahoo batch %s-%s failed (%s), retry in %ss", i, i + len(chunk), msg[:120], wait)
                 time.sleep(wait)
+        if stopped:
+            logger.warning("Yahoo is rate-limiting: history download paused so live prices keep working")
+            break
         time.sleep(pause)                                # be gentle with Yahoo
     out = {}
     for k, parts in frames.items():
@@ -969,7 +1001,8 @@ class LiveScreener:
                     self.universe = load_universe() or self.universe
                     self.load_history()              # picks up splits/bonuses (Yahoo re-adjusts old bars)
                 elif (len(self.with_history()) < len(self.universe) * 0.95
-                      and time.time() - self.last_history_try > 900):
+                      and time.time() - self.last_history_try > getattr(self, "_gap_wait", 900)
+                      and not yahoo_busy()):
                     self.load_history(only_missing=True)       # Yahoo throttled part of the download: fill gaps
                 elif is_market_open(now):
                     t0 = time.time()
@@ -1034,11 +1067,14 @@ class LiveScreener:
             return
         self.phase = "loading history" if not self._table else self.phase
         got_any = False
+        missing_before = len(todo)
         for attempt in range(4):
             if attempt:
+                if yahoo_busy(within=120):
+                    break                                # throttled: stop now, the loop retries later (longer wait)
                 time.sleep(20 * attempt)
             kw = {} if attempt == 0 and not only_missing else {"batch": 40, "threads": 3, "pause": 2.0}
-            frames = download(todo, start=start, **kw)
+            frames = download(todo, start=start, stop_on_throttle=True, **kw)
             close = frames.get("close")
             if close is not None and not close.empty:
                 got = set(close.columns[close.notna().sum() >= 30])
@@ -1053,6 +1089,13 @@ class LiveScreener:
             self.history_loaded_at = datetime.now(timezone.utc)
             self._save_cache()
         self.last_history_try = time.time()
+        # Gap-filling passes that barely make progress back off (15 min, 30, 60 ... up to 6 h) instead of retrying
+        # every 15 minutes while Yahoo is throttling, which kept the throttle (and N/A prices) going
+        gained = missing_before - len(todo)
+        if only_missing and gained < max(20, missing_before * 0.05):
+            self._gap_wait = min(getattr(self, "_gap_wait", 900) * 2, 6 * 3600)
+        else:
+            self._gap_wait = 900
         logger.warning("Screener history: %s of %s stocks have history (%s still missing) after %.0fs",
                        len(self.with_history()), len(syms), len(todo), time.time() - t0)
         self.recompute()
