@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
-from auth import get_current_user, get_session
+from auth import get_current_user, get_current_user_id, get_session
+import db_activity
 from models import AlertEvent, StrategyAlert, User
 
 router = APIRouter()
@@ -180,18 +181,25 @@ def alert_signals(alert_id: int, user: User = Depends(get_current_user), session
 
 @router.get("/api/alert-events")
 def alert_events(after_id: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                 user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    """Notification feed. Poll with after_id = the newest id you have."""
-    q = select(AlertEvent).where(AlertEvent.user_id == user.id)
-    if after_id:
-        q = q.where(AlertEvent.id > after_id)
-    rows = session.exec(q.order_by(AlertEvent.id.desc()).limit(limit)).all()
-    unread = len(session.exec(select(AlertEvent.id).where(AlertEvent.user_id == user.id, AlertEvent.read == False)).all())  # noqa: E712
-    return {"unread": unread, "events": [
-        {"id": e.id, "alert_id": e.alert_id or None, "price_alert_id": e.price_alert_id, "symbol": e.symbol, "interval": e.interval, "action": e.action,
-         "price": e.price, "reason": e.reason, "bar_time": e.bar_time, "message": e.message, "order_id": e.order_id,
-         "order_status": e.order_status, "webhook_status": e.webhook_status, "read": e.read,
-         "created_at": e.created_at.isoformat()} for e in rows]}
+                 user_id: int = Depends(get_current_user_id)):
+    """Notification feed. Poll with after_id = the newest id you have. Polled every few seconds by every open tab,
+    so the answer comes from memory until an alert event is written (db_activity.cached)."""
+    def load():
+        from models import engine
+        with Session(engine) as session:
+            q = select(AlertEvent).where(AlertEvent.user_id == user_id)
+            if after_id:
+                q = q.where(AlertEvent.id > after_id)
+            rows = session.exec(q.order_by(AlertEvent.id.desc()).limit(limit)).all()
+            unread = len(session.exec(select(AlertEvent.id).where(AlertEvent.user_id == user_id, AlertEvent.read == False)).all())  # noqa: E712
+            return {"unread": unread, "events": [
+                {"id": e.id, "alert_id": e.alert_id or None, "price_alert_id": e.price_alert_id, "symbol": e.symbol,
+                 "interval": e.interval, "action": e.action, "price": e.price, "reason": e.reason,
+                 "bar_time": e.bar_time, "message": e.message, "order_id": e.order_id,
+                 "order_status": e.order_status, "webhook_status": e.webhook_status, "read": e.read,
+                 "created_at": e.created_at.isoformat()} for e in rows]}
+
+    return db_activity.cached(("alert_events", user_id, after_id, limit), [AlertEvent], load)
 
 
 @router.post("/api/alert-events/read")

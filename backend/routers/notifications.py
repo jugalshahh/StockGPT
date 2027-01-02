@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 
 import notify
 import price_alerts
-from auth import get_current_user, get_session
+from auth import get_current_user, get_session, get_current_user_id
 from models import PriceAlert, TelegramLink, User
 
 router = APIRouter()
@@ -89,11 +89,20 @@ def delete_price_alert(alert_id: int, user: User = Depends(get_current_user), se
 # ------------------------------------------------------------------ Telegram
 
 @router.get("/api/notify/telegram")
-def telegram_status(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    link = session.exec(select(TelegramLink).where(TelegramLink.user_id == user.id)).first()
-    return {"enabled": notify.enabled(), "bot": notify.bot_username(), "linked": bool(link and link.chat_id),
-            "tg_username": link.tg_username if link and link.chat_id else "",
-            "notify_orders": link.notify_orders if link else True}
+def telegram_status(user_id: int = Depends(get_current_user_id)):
+    """Polled every few seconds while the Telegram panel waits for the user to link: answered from memory until a
+    link row changes."""
+    import db_activity
+    from models import engine
+
+    def load():
+        with Session(engine) as session:
+            link = session.exec(select(TelegramLink).where(TelegramLink.user_id == user_id)).first()
+            return {"linked": bool(link and link.chat_id), "tg_username": link.tg_username if link and link.chat_id else "",
+                    "notify_orders": link.notify_orders if link else True}
+
+    status = db_activity.cached(("telegram_status", user_id), [TelegramLink], load)
+    return {"enabled": notify.enabled(), "bot": notify.bot_username(), **status}
 
 
 @router.post("/api/notify/telegram/link")
