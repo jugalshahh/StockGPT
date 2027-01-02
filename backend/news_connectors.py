@@ -52,7 +52,39 @@ def parse_feed_xml(content: bytes):
         fixed = _BARE_AMP.sub(b"&amp;", content)
         text = fixed.decode("utf-8", errors="replace")
         text = _BAD_XML_CHARS.sub("", text)
-        return ET.fromstring(text.encode("utf-8"))
+        try:
+            return ET.fromstring(text.encode("utf-8"))
+        except ET.ParseError as e:
+            root = salvage_feed_items(text)   # still broken (e.g. RBI's feed): rebuild it from its <item> blocks
+            if root is None:
+                if re.match(r"\s*(<!doctype html|<html)", text, re.I):
+                    raise ET.ParseError("the site returned a web page instead of a feed") from e
+                raise
+            return root
+
+
+_ITEM_RE = re.compile(r"<item\b[^>]*>(.*?)</item>", re.I | re.S)
+_FIELD_RES = {f: re.compile(rf"<{f}\b[^>]*>(.*?)</{f}>", re.I | re.S)
+              for f in ("title", "link", "description", "pubDate", "guid")}
+_CDATA_RE = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.S)
+
+
+def salvage_feed_items(text: str):
+    """Rebuild a minimal <rss><channel><item>... tree from an RSS document that isn't valid XML: each item's title,
+    link, description, pubDate and guid are taken with a tolerant pattern. None when there are no items."""
+    blocks = _ITEM_RE.findall(text or "")
+    if not blocks:
+        return None
+    rss = ET.Element("rss")
+    channel = ET.SubElement(rss, "channel")
+    for block in blocks:
+        item = ET.SubElement(channel, "item")
+        for field, rx in _FIELD_RES.items():
+            m = rx.search(block)
+            if m:
+                value = _CDATA_RE.sub(lambda c: c.group(1), m.group(1)).strip()
+                ET.SubElement(item, field).text = html.unescape(value)
+    return rss
 
 def normalize_url(url: str) -> str:
     """Strips tracking UTM query parameters and normalizes URLs."""

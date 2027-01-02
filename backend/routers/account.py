@@ -20,7 +20,7 @@ from engine import OrderExecutionError, PaperTradingEngine
 from indices import INDICES, NOT_TRADABLE_MSG, is_index, resolve_index
 from market_data import market_data
 from models import (
-    CashLedger, Order, OrderCategory, OrderProduct, OrderStatus, OrderType, Position, SavedStrategy, Trade,
+    CashLedger, Order, OrderCategory, OrderProduct, OrderStatus, OrderType, Position, Trade,
     TradeJournal, User, WatchlistItem, engine, get_utc_now, lock_user,
 )
 
@@ -137,24 +137,27 @@ def _touch(session: Session, user: User):
         session.commit()
 
 
+def _user_owned_tables():
+    """Every table with a user_id column that references user.id, children before parents (FK order). Discovered
+    from the models, so a feature that adds a per-user table is covered automatically: the old hand-written list
+    missed backtest_run, and one guest who had run a backtest made the whole cleanup fail."""
+    from sqlmodel import SQLModel
+    user_table = User.__tablename__
+    out = []
+    for t in reversed(SQLModel.metadata.sorted_tables):
+        col = t.c.get("user_id")
+        if col is not None and any(fk.column.table.name == user_table for fk in col.foreign_keys):
+            out.append(t)
+    return out
+
+
 def _purge_user(session: Session, user: User):
-    from models import AlertEvent, FnoPosition, FnoTrade, PriceAlert, StrategyAlert, TelegramLink
-    for model in (AlertEvent, StrategyAlert, PriceAlert, TelegramLink, FnoPosition, FnoTrade):
-        for row in session.exec(select(model).where(model.user_id == user.id)).all():
-            session.delete(row)
-        session.flush()
-    for model in (TradeJournal, Trade):
-        for row in session.exec(select(model).where(model.user_id == user.id)).all():
-            session.delete(row)
-    session.flush()
-    # Bracket legs reference their parent order: delete children before parents (strict FKs on Postgres)
-    orders = session.exec(select(Order).where(Order.user_id == user.id)).all()
-    for o in sorted(orders, key=lambda o: o.parent_order_id is None):
-        session.delete(o)
-        session.flush()
-    for model in (Position, WatchlistItem, SavedStrategy, CashLedger):
-        for row in session.exec(select(model).where(model.user_id == user.id)).all():
-            session.delete(row)
+    from sqlalchemy import delete, update
+    order_t = Order.__table__
+    # Bracket legs reference their parent order (strict FKs on Postgres): detach them first
+    session.execute(update(order_t).where(order_t.c.user_id == user.id).values(parent_order_id=None))
+    for t in _user_owned_tables():
+        session.execute(delete(t).where(t.c.user_id == user.id))
     session.flush()
     session.delete(user)
 
@@ -164,14 +167,24 @@ def cleanup_stale_guests(max_age_hours: int = 48) -> int:
     cutoff = get_utc_now() - timedelta(hours=max_age_hours)
     removed = 0
     with Session(engine) as session:
+        stale = []
         for g in session.exec(select(User).where(User.is_guest == True)).all():  # noqa: E712
             seen = g.last_login_at or g.created_at
             if seen is not None and seen.tzinfo is None:
                 seen = seen.replace(tzinfo=timezone.utc)
             if seen is not None and seen < cutoff:
-                _purge_user(session, g)
-                removed += 1
-        session.commit()
+                stale.append(g.id)
+    for gid in stale:                              # one transaction per guest: one bad row can't block the rest
+        with Session(engine) as session:
+            try:
+                g = session.get(User, gid)
+                if g is not None:
+                    _purge_user(session, g)
+                    session.commit()
+                    removed += 1
+            except Exception as e:
+                session.rollback()
+                logger.warning("Could not remove guest %s: %s", gid, str(e)[:200])
     return removed
 
 

@@ -89,7 +89,10 @@ class BrokerRunner:
                     for o in eng.run_amo_at_open(s, quote_fn):
                         _done(o)
                     self._amo_done_for = today
-                pending = s.exec(select(Order).where(Order.status == OrderStatus.PENDING, Order.variety != "AMO")).all()
+                # "Any pending orders?" is answered from memory until the order table is written (db_activity):
+                # with nothing to match, the 3-second clock never touches the database and it can sleep
+                pending = s.exec(select(Order).where(Order.status == OrderStatus.PENDING, Order.variety != "AMO")).all() \
+                    if _has_pending_orders() else []
                 if pending:
                     quotes = _quotes([o.symbol for o in pending])
                     for o in pending:
@@ -100,12 +103,12 @@ class BrokerRunner:
                             _done(o)
                 try:                                       # simple price alerts
                     import price_alerts
-                    syms = price_alerts.active_symbols(s)
+                    syms = _active_price_alert_symbols()
                     if syms:
                         price_alerts.evaluate(s, _quotes(syms))
                 except Exception as e:
                     logger.error("price alerts failed: %s", e)
-                if market_clock.after_mis_cutoff(now):
+                if market_clock.after_mis_cutoff(now) and _has_open_mis():
                     for o in eng.square_off_mis(s, quote_fn):
                         _done(o)
             elif market_clock.is_trading_day(now) and now.time() > market_clock.CLOSE and self._eod_done_for != today:
@@ -132,6 +135,39 @@ class BrokerRunner:
             except Exception as e:
                 logger.error("broker cycle failed: %s", e)
             self._stop.wait(3 if market_clock.is_market_open() else 30)
+
+
+def _has_pending_orders() -> bool:
+    import db_activity
+    from models import Order, OrderStatus, engine as db
+
+    def load():
+        with Session(db) as s:
+            return s.exec(select(Order.id).where(Order.status == OrderStatus.PENDING, Order.variety != "AMO")
+                          .limit(1)).first() is not None
+    return db_activity.cached(("broker_has_pending",), [Order], load)
+
+
+def _active_price_alert_symbols():
+    import db_activity
+    import price_alerts
+    from models import PriceAlert, engine as db
+
+    def load():
+        with Session(db) as s:
+            return price_alerts.active_symbols(s)
+    return db_activity.cached(("price_alert_symbols",), [PriceAlert], load)
+
+
+def _has_open_mis() -> bool:
+    import db_activity
+    from models import OrderProduct, Position, engine as db
+
+    def load():
+        with Session(db) as s:
+            return s.exec(select(Position.id).where(Position.product_type == OrderProduct.MIS, Position.quantity > 0)
+                          .limit(1)).first() is not None
+    return db_activity.cached(("broker_has_open_mis",), [Position], load)
 
 
 broker_runner = BrokerRunner()

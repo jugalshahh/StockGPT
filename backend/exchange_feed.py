@@ -27,12 +27,14 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 import requests
 from sqlmodel import Session, select
 
+import market_clock
 from models import ExchangeFiling, InsiderTrade, QuarterResult, engine
 
 logger = logging.getLogger("stockgpt.exchange")
@@ -547,29 +549,75 @@ class Collector:
                                         for k in FEEDS}
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._known: set = set()               # uids already stored (in memory, so polls don't query the DB)
+        self._known_order: deque = deque()
+        self._pending: Dict[str, tuple] = {}   # uid -> (first seen, item) waiting for the next write
 
-    def run_once(self) -> Dict[str, int]:
-        added = {}
+    def run_once(self, flush: Optional[bool] = True) -> Dict[str, int]:
+        """Fetch every feed; store the items not seen before.
+
+        The feeds are polled every 2 minutes, but the database is only touched when there is something new: items
+        already seen are remembered in memory. Outside market hours new items are held in memory and written in
+        one batch when the database is awake anyway, or after ~30 minutes (db_activity), so a filing at 9 pm
+        doesn't wake a serverless Postgres for every 2-minute poll. flush=True writes immediately, None decides."""
+        import db_activity
+        fetched: Dict[str, List[Dict]] = {}
         for category, url in FEEDS.items():
             st = self.status[category]
             try:
                 items = parse_feed(http_get(url), category)
-                with Session(engine) as s:
-                    known = set(s.exec(select(ExchangeFiling.uid).where(
-                        ExchangeFiling.uid.in_([i["uid"] for i in items]))).all()) if items else set()
-                fresh = [i for i in items if i["uid"] not in known]
-                for i in fresh:
-                    self._enrich(i)
-                added[category] = store_filings(fresh)
-                st["stored"] += added[category]
+                fetched[category] = items
                 newest = max((i["published_at"] for i in items if i["published_at"]), default=None)
                 st["newest_item"] = newest.isoformat() if newest else st["newest_item"]
                 st["last_error"] = None
+                now = time.time()
+                for i in items:
+                    if i["uid"] not in self._known and i["uid"] not in self._pending:
+                        self._pending[i["uid"]] = (now, i)
             except Exception as e:
                 st["last_error"] = str(e)[:300]
                 logger.warning("NSE %s feed: %s", category, e)
             st["last_run"] = datetime.now(timezone.utc).isoformat()
+        if flush is None:
+            oldest = min((t for t, _ in self._pending.values()), default=None)
+            flush = bool(self._pending) and (market_clock.is_market_open() or db_activity.db_awake()
+                                             or time.time() - oldest >= db_activity.background_interval(1800))
+        return self._flush() if flush else {c: 0 for c in fetched}
+
+    def _flush(self) -> Dict[str, int]:
+        added = {c: 0 for c in FEEDS}
+        batch = [i for _, i in self._pending.values()]
+        if not batch:
+            return added
+        with Session(engine) as s:
+            known = set(s.exec(select(ExchangeFiling.uid).where(
+                ExchangeFiling.uid.in_([i["uid"] for i in batch]))).all())
+        by_cat: Dict[str, List[Dict]] = {}
+        for i in batch:
+            if i["uid"] not in known:
+                by_cat.setdefault(i["category"], []).append(i)
+        for category, fresh in by_cat.items():
+            try:
+                for i in fresh:
+                    self._enrich(i)
+                added[category] = store_filings(fresh)
+                self.status[category]["stored"] += added[category]
+            except Exception as e:
+                self.status[category]["last_error"] = str(e)[:300]
+                logger.warning("NSE %s store: %s", category, e)
+                return added                      # keep them pending; retried on the next flush
+        for i in batch:
+            self._remember(i["uid"])
+        self._pending.clear()
         return added
+
+    def _remember(self, uid: str) -> None:
+        if uid in self._known:
+            return
+        self._known.add(uid)
+        self._known_order.append(uid)
+        while len(self._known_order) > 20000:
+            self._known.discard(self._known_order.popleft())
 
     def _enrich(self, item: Dict) -> None:
         link = item.get("link") or ""
@@ -597,7 +645,7 @@ class Collector:
     def _loop(self):
         while not self._stop.is_set():
             try:
-                self.run_once()
+                self.run_once(flush=None)
             except Exception as e:                    # pragma: no cover - never let the thread die
                 logger.error("exchange collector: %s", e)
             self._stop.wait(self._interval())

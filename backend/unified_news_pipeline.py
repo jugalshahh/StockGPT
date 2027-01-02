@@ -29,6 +29,26 @@ logger.setLevel(logging.INFO)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
+
+def news_refresh_interval(market_seconds: int = 600, now=None) -> float:
+    """Seconds until the next news refresh. Each refresh wakes the database for ~6 minutes (the work plus Neon's
+    5-minute idle timeout), so the schedule is what decides whether the free plan's monthly compute lasts:
+      * market hours: every 10 min (people are trading; the database is awake anyway)
+      * weekday 07:00-23:00 outside market hours: every 30 min
+      * nights, weekends and holidays: hourly
+    Off-hours intervals stretch automatically if the month's usage runs ahead of budget (db_activity.pace)."""
+    from datetime import datetime as _dt
+    import db_activity
+    import market_clock
+    try:
+        if market_clock.is_market_open():
+            return market_seconds
+        t = now or _dt.now(market_clock.IST)
+        base = 1800 if (t.weekday() < 5 and 7 <= t.hour < 23) else 3600
+    except Exception:
+        base = 1800
+    return db_activity.background_interval(max(base, market_seconds))
+
 class UnifiedNewsIntelligencePipeline:
     """
     Core Ingestion, Deduplication, NLP/Priority Engine, and Query Service
@@ -93,14 +113,7 @@ class UnifiedNewsIntelligencePipeline:
                     self.sync_all_sources()
                 except Exception as e:
                     logger.error(f"Background news refresh failed: {e}")
-                # Every 10 min in market hours; hourly otherwise (nights, weekends, holidays), so the database
-                # gets idle stretches and a serverless Postgres can scale to zero between refreshes
-                try:
-                    import market_clock
-                    open_now = market_clock.is_market_open()
-                except Exception:
-                    open_now = True
-                time.sleep(interval_seconds if open_now else max(interval_seconds, 3600))
+                time.sleep(news_refresh_interval(interval_seconds))
 
         threading.Thread(target=_loop, name="news-refresher", daemon=True).start()
 

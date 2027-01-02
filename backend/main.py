@@ -154,6 +154,10 @@ def on_startup():
     if storage_is_temporary():
         logger.error("!!! ACCOUNTS AND TRADES WILL BE DELETED ON EVERY RESTART/DEPLOY: running SQLite on Render's "
                      "temporary disk. Set the DATABASE_URL environment variable to a Postgres database (e.g. Neon). !!!")
+    # Track the database's awake time against the free plan's monthly allowance (db_activity.py)
+    import db_activity
+    if not IS_SQLITE:
+        db_activity.start_budget_tracker(engine)
     try:
         removed = cleanup_stale_guests()
         if removed:
@@ -293,12 +297,22 @@ def get_market_status():
 
 # ==================== LIVE FINANCIAL NEWS & INTELLIGENCE ENDPOINTS ====================
 
+def _news_cached(key, fn):
+    """News is read on every page load and polled by every open tab (breaking-news strip, live feed), but it only
+    changes when the refresher stores new articles. Answer from memory until a news table is written, so readers
+    never wake the database (db_activity.py)."""
+    import db_activity
+    from models import NewsArticle, NewsArticleEntity, NewsStoryCluster
+    # 2 h cap: the ranking's recency decay drifts slowly; new articles invalidate immediately anyway
+    return db_activity.cached(("news",) + tuple(key), [NewsArticle, NewsArticleEntity, NewsStoryCluster], fn, ttl=7200)
+
+
 @app.get("/api/news/critical")
 def get_critical_news():
     """Returns critical and high-impact breaking news (P0/P1) for floating marquee strip."""
     try:
         from unified_news_pipeline import unified_news_pipeline
-        articles = unified_news_pipeline.get_market_intelligence(limit=10)
+        articles = _news_cached(("critical",), lambda: unified_news_pipeline.get_market_intelligence(limit=10))
         # Select P0/P1 or high impact
         critical = [a for a in articles if a.get("priority") in ["P0", "P1"] or a.get("impact") in ["CRITICAL", "HIGH"]]
         return critical if critical else articles[:6]
@@ -320,12 +334,12 @@ def get_indian_news(
     """Returns Market Intelligence: verified Indian stock market news with sector & sentiment tags."""
     try:
         from unified_news_pipeline import unified_news_pipeline
-        return unified_news_pipeline.get_market_intelligence(
+        return _news_cached(("india", sector, priority, sentiment), lambda: unified_news_pipeline.get_market_intelligence(
             sector=sector,
             priority=priority,
             sentiment=sentiment,
             limit=45
-        )
+        ))
     except Exception as e:
         logger.error(f"Error serving market intelligence: {e}")
         return news_service.fetch_indian_market_news()
@@ -335,7 +349,7 @@ def get_global_news():
     """Returns Global Macro & Geopolitics: central banks, commodities, FX, and world markets."""
     try:
         from unified_news_pipeline import unified_news_pipeline
-        return unified_news_pipeline.get_global_macro(limit=40)
+        return _news_cached(("global",), lambda: unified_news_pipeline.get_global_macro(limit=40))
     except Exception as e:
         logger.error(f"Error serving global macro news: {e}")
         return news_service.fetch_global_macro_news()
@@ -350,12 +364,12 @@ def get_live_news_feed(
     """Returns Live News Feed: continuous timeline sorted strictly by original publication timestamp."""
     try:
         from unified_news_pipeline import unified_news_pipeline
-        return unified_news_pipeline.get_live_news_feed(
+        return _news_cached(("feed", category, source, limit, offset), lambda: unified_news_pipeline.get_live_news_feed(
             category=category,
             source=source,
             limit=limit,
             offset=offset
-        )
+        ))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -725,9 +739,11 @@ def rag_status():
 def health_check():
     """Ultra-light endpoint used by the frontend to wake the server and check liveness."""
     # `persistent_storage` lets the UI warn visitors when accounts would be wiped on the next restart
+    import db_activity
     return {"status": "ok", "time": int(time.time()),
             "database": "sqlite" if IS_SQLITE else "postgresql",
-            "persistent_storage": not storage_is_temporary()}
+            "persistent_storage": not storage_is_temporary(),
+            "db_usage": db_activity.stats()}
 
 if __name__ == "__main__":
     import uvicorn
